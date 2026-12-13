@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Single-issue DQC refetch/backfill CLI.
+# Thin trampoline: see dqc/refetch.py.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DQC_PKG="$HERE/../dqc-lib/dqc"
+[[ -d "$DQC_PKG" ]] || DQC_PKG="$HERE/../dqc"
+exec python3 -I "$DQC_PKG/refetch.py" "$@"
