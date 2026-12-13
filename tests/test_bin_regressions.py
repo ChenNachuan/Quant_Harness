@@ -66,7 +66,7 @@ class Posting(CliCase):
         self.env["RESPONSE"] = json.dumps(dict(id="c1", trigger_outcomes=[
             dict(target_id=DEV, reason_code="ok")]))
 
-    def post(self, agent="Orchestrator", rc=0):
+    def post(self, agent="Dev-Orchestrator", rc=0):
         return self.cli("post-comment", ISSUE, "--content-file", str(self.body),
                         "--agent", agent, "--delegate", "Dev", rc=rc)
 
@@ -78,7 +78,7 @@ class Posting(CliCase):
         self.assertEqual(events[0]["data"]["comment"], "c1")
         self.assertEqual(events[1]["data"]["value"], "c1")
         self.assertEqual(events[0]["data"]["pr_url"], events[2]["data"]["value"])
-        self.assertTrue(all(e["actor"] == "orchestrator" for e in events))
+        self.assertTrue(all(e["actor"] == "dev-orchestrator" for e in events))
         self.assertTrue(g20.check(events).passed)
 
     def test_proxy_dispatch_in_task_does_not_grant_authority(self):

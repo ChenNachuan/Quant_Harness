@@ -41,9 +41,9 @@ from gates._lib import Case, GateResult, events_with, has, run_cli, seqs  # noqa
 
 GATE_ID = "G2"
 GATE_NAME = "pr_lifecycle"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug")
 GATE_STOPS = "declaring done right after opening a PR, or writing a merge sha before the merge"
-BOUNCE_TARGET = "orchestrator"
+BOUNCE_TARGET = "dev-orchestrator"
 
 # A writeback in any of these fields can claim the merge happened. The
 # canonical close-out is `status_done=done` -- G24's DONE_FIELDS and the
@@ -156,7 +156,7 @@ def self_test() -> list[Case]:
     test = {"action": "test_run", "actor": "dev", "phase": "P3",
             "data": {"cmd": "pytest", "exit_code": 0, "log_path": "task/t.log",
                      "test_count": 1, "failed_count": 0}}
-    merged = {"action": "pr_merged", "actor": "orchestrator", "phase": "P7",
+    merged = {"action": "pr_merged", "actor": "dev-orchestrator", "phase": "P7",
               "data": {"url": "https://x/pr/1", "merge_commit_sha": "deadbeef"}}
     wb_sha = {"action": "writeback", "actor": "dev", "phase": "P7",
               "data": {"field": "merge_commit_sha", "value": "deadbeef",

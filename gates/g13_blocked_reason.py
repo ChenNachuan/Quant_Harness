@@ -26,7 +26,7 @@ from gates._lib import Case, GateResult, events_with, run_cli  # noqa: E402
 
 GATE_ID = "G13"
 GATE_NAME = "blocked_reason_substantiated"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug", "test", "review")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "test", "review")
 GATE_STOPS = "claiming blocked without evidence that a real wall was hit"
 BOUNCE_TARGET = "dev"
 

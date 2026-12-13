@@ -33,15 +33,15 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G20"
 GATE_NAME = "dispatch_mention_valid"
-GATE_OWNERS = ("orchestrator",)
+GATE_OWNERS = ("dev-orchestrator",)
 GATE_STOPS = "a dispatch that named nobody, named someone unreal, or never left"
-BOUNCE_TARGET = "orchestrator"
+BOUNCE_TARGET = "dev-orchestrator"
 
 #: Who a handoff may address. Closed on purpose: a free-text name in this
 #: field is how a dispatch reaches a roster that does not have that seat —
 #: PAS-1289's same-name-other-squad failure, one step earlier.
 DISPATCH_TARGETS = (
-    "plan", "dev", "dev-debug", "test", "review", "finalize", "orchestrator",
+    "plan", "dev", "dev-debug", "test", "review", "finalize", "dev-orchestrator",
 )
 
 #: Roles that produce a comment rather than a queue. A handoff to one of these
@@ -196,7 +196,7 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
                  "someone, and `bin/post-comment --delegate <Name>` records "
                  "one handoff — a bare @Name posts as text and wakes nobody",
             detail={"problems": problems, "handoffs": len(hands),
-                    "bounce_to": "orchestrator"},
+                    "bounce_to": "dev-orchestrator"},
         )
     return GateResult(
         gate=GATE_ID, passed=True,
@@ -214,11 +214,11 @@ def self_test() -> list[Case]:
         return Case(label, events, expect_pass)
 
     delivered = [
-        ev("handoff_enqueued", "orchestrator", 1,
+        ev("handoff_enqueued", "dev-orchestrator", 1,
            next_agent="dev", reason="iteration 1 ready", comment="c1"),
-        ev("writeback", "orchestrator", 2, field="comment", value="c1",
+        ev("writeback", "dev-orchestrator", 2, field="comment", value="c1",
            target="QUANT-1", issue_id="QUANT-1"),
-        ev("writeback", "orchestrator", 3, field="handoff", value="dev",
+        ev("writeback", "dev-orchestrator", 3, field="handoff", value="dev",
            target="QUANT-1", issue_id="QUANT-1"),
     ]
 
@@ -226,60 +226,60 @@ def self_test() -> list[Case]:
         make("no-dispatch", [], True),
         make("addressed-and-delivered", delivered, True),
         make("names-nobody",
-             [ev("handoff_enqueued", "orchestrator", 1, next_agent="", reason="x")],
+             [ev("handoff_enqueued", "dev-orchestrator", 1, next_agent="", reason="x")],
              False),
         make("names-a-non-roster-seat",
-             [ev("handoff_enqueued", "orchestrator", 1,
+             [ev("handoff_enqueued", "dev-orchestrator", 1,
                  next_agent="data-scientist", reason="x")], False),
         make("names-a-non-dispatchable",
-             [ev("handoff_enqueued", "orchestrator", 1,
+             [ev("handoff_enqueued", "dev-orchestrator", 1,
                  next_agent="human", reason="x")], False),
         make("drafted-never-delivered",
-             [ev("handoff_enqueued", "orchestrator", 1,
+             [ev("handoff_enqueued", "dev-orchestrator", 1,
                  next_agent="dev", reason="x")], False),
         make("self-mention-is-a-loop",
-             [ev("handoff_enqueued", "orchestrator", 1,
-                 next_agent="orchestrator", reason="x"),
-              ev("writeback", "orchestrator", 2, field="handoff",
-                 value="orchestrator", target="K", issue_id="K")], False),
+             [ev("handoff_enqueued", "dev-orchestrator", 1,
+                 next_agent="dev-orchestrator", reason="x"),
+              ev("writeback", "dev-orchestrator", 2, field="handoff",
+                 value="dev-orchestrator", target="K", issue_id="K")], False),
         make("fan-out-in-one-run",
-             [ev("handoff_enqueued", "orchestrator", 1,
+             [ev("handoff_enqueued", "dev-orchestrator", 1,
                  next_agent="dev", reason="x", comment="c1"),
-              ev("handoff_enqueued", "orchestrator", 2,
+              ev("handoff_enqueued", "dev-orchestrator", 2,
                  next_agent="test", reason="y", comment="c2"),
               # Both handoffs delivered by the same later write, so neither is
               # skipped as undelivered and the pairwise loop reaches the
               # concurrency test: h2 is dispatched at 2, before h1's delivery
               # at 3.
-              ev("writeback", "orchestrator", 3, field="comment",
+              ev("writeback", "dev-orchestrator", 3, field="comment",
                  value="c1 c2", target="K", issue_id="K")], False),
         # An unrelated write is not delivery. Traces carry status_done,
         # assignment, comment_gate_override and more; letting any of them
         # close a handoff is how a dispatch that never left reads as sent.
         make("an-unrelated-writeback-is-not-delivery",
-             [ev("handoff_enqueued", "orchestrator", 1,
+             [ev("handoff_enqueued", "dev-orchestrator", 1,
                  next_agent="dev", reason="x"),
-              ev("writeback", "orchestrator", 2, field="status_done",
+              ev("writeback", "dev-orchestrator", 2, field="status_done",
                  value="done", target="K", issue_id="K")], False),
         # The real shape. `post-comment` writes `comment=<uuid>` and
         # `pr_url=<url>`; neither contains an agent name. Matching the target
         # against that blob is how a delivered handoff reads as undelivered.
         make("delivered-by-comment-id",
-             [ev("handoff_enqueued", "orchestrator", 1,
+             [ev("handoff_enqueued", "dev-orchestrator", 1,
                  next_agent="test", reason="x"),
-              ev("writeback", "orchestrator", 2, field="comment",
+              ev("writeback", "dev-orchestrator", 2, field="comment",
                  value="01a1-dead-beef", target="K", issue_id="K")], True),
         # Dev -> Test -> Review is a workflow, not a fan-out. Each handoff is
         # delivered before the next is dispatched; the targets differ because
         # the work moves, not because it forked.
         make("sequential-workflow-is-not-a-fan-out",
-             [ev("handoff_enqueued", "orchestrator", 1,
+             [ev("handoff_enqueued", "dev-orchestrator", 1,
                  next_agent="test", reason="x"),
-              ev("writeback", "orchestrator", 2, field="comment",
+              ev("writeback", "dev-orchestrator", 2, field="comment",
                  value="c-1", target="K", issue_id="K"),
-              ev("handoff_enqueued", "orchestrator", 3,
+              ev("handoff_enqueued", "dev-orchestrator", 3,
                  next_agent="review", reason="y"),
-              ev("writeback", "orchestrator", 4, field="comment",
+              ev("writeback", "dev-orchestrator", 4, field="comment",
                  value="c-2", target="K", issue_id="K")], True),
     ]
 

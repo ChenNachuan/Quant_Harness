@@ -49,7 +49,7 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G29"
 GATE_NAME = "plan_description_settled"
-GATE_OWNERS = ("plan", "orchestrator")
+GATE_OWNERS = ("plan", "dev-orchestrator")
 GATE_STOPS = "a plan that committed to a cut while the description was still open"
 BOUNCE_TARGET = "plan"
 
@@ -197,11 +197,11 @@ def self_test() -> list[Case]:
               ev("writeback", actor="plan", field="assignment", value="[]")],
              True),
         Case("assignment-by-another-actor-is-not-plan-committing",
-             [ev("writeback", actor="orchestrator", field="assignment", value="[]")],
+             [ev("writeback", actor="dev-orchestrator", field="assignment", value="[]")],
              True,
              note="only plan commits the cut; G25 already refuses anyone else"),
         Case("plan-finalized-by-wrong-seat",
-             [ev("plan_finalized", actor="orchestrator")],
+             [ev("plan_finalized", actor="dev-orchestrator")],
              True,
              note="G25 owns a plan_finalized from the wrong seat, not this gate"),
     ]

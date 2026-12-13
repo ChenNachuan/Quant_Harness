@@ -1,9 +1,9 @@
 name: data-team
 server_name: Data Team
-description: Data ingestion, DQC inspection, refetch, and data contract maintenance.
+description: Data operations, backfill, validation, cross-source reconciliation, and DQC triage.
 instructions: data-team.md
-leader: data-lead
+leader: data-orchestrator
 members:
-  - data-lead
-  - data-engineer
-  - data-qa
+  - data-orchestrator
+  - data-backfill
+  - data-diagnostician

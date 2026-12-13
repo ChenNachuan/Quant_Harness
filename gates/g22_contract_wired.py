@@ -41,7 +41,7 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G22"
 GATE_NAME = "contract_wired"
-GATE_OWNERS = ("orchestrator",)
+GATE_OWNERS = ("dev-orchestrator",)
 GATE_STOPS = "a contract nobody checks, or a role nobody declared an interface for"
 BOUNCE_TARGET = "human"
 

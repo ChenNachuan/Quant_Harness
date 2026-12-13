@@ -36,7 +36,7 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G25"
 GATE_NAME = "plan_before_work"
-GATE_OWNERS = ("orchestrator", "plan")
+GATE_OWNERS = ("dev-orchestrator", "plan")
 GATE_STOPS = "work that started before anyone planned it"
 BOUNCE_TARGET = "plan"
 
@@ -124,7 +124,7 @@ def self_test() -> list[Case]:
                 "data": data}
 
     def dispatch(target: str, seq: int) -> dict:
-        return ev("handoff_enqueued", "orchestrator", seq, next_agent=target,
+        return ev("handoff_enqueued", "dev-orchestrator", seq, next_agent=target,
                   reason="allocated", comment="c1")
 
     def make(label: str, events, expect_pass: bool) -> Case:
@@ -138,7 +138,7 @@ def self_test() -> list[Case]:
         make("nothing-dispatched", [], True),
         make("plan-is-the-first-move-itself",
              [dispatch("plan", 1),
-              ev("handoff_enqueued", "plan", 2, next_agent="orchestrator",
+              ev("handoff_enqueued", "plan", 2, next_agent="dev-orchestrator",
                  reason="allocation written", comment="c2")], True),
         make("planned-then-dispatched",
              [planned, dispatch("dev", 2)], True),
@@ -150,19 +150,19 @@ def self_test() -> list[Case]:
               dispatch("dev", 2)], True),
         make("orchestrator-skipped-plan",
              [dispatch("dev", 1),
-              ev("writeback", "orchestrator", 2, field="assignment",
+              ev("writeback", "dev-orchestrator", 2, field="assignment",
                  value="[]", target="K", issue_id="K")], False),
         make("one-line-doc-fix-still-needs-a-plan",
              [dispatch("dev", 1)], False),
         make("plan-after-the-work-does-not-count",
              [dispatch("dev", 1), planned], False),
         make("planned-by-the-wrong-seat",
-             [ev("plan_finalized", "orchestrator", 1,
+             [ev("plan_finalized", "dev-orchestrator", 1,
                  delivery_mode="strict", recommended_mode="strict",
                  total_estimate_min=5, iteration_count=1),
               dispatch("dev", 2)], False),
         make("handoff-back-to-orchestrator-needs-no-plan",
-             [ev("handoff_enqueued", "dev", 1, next_agent="orchestrator",
+             [ev("handoff_enqueued", "dev", 1, next_agent="dev-orchestrator",
                  reason="blocked", comment="c1")], True),
         # Direction B: a description that already carries 完成定义 + 边界 +
         # 红线 is a spec, and the cut is bookkeeping. `bin/plan-intake` writes

@@ -32,7 +32,7 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G12"
 GATE_NAME = "phase_gates_actually_invoked"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug", "test", "review")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "test", "review")
 GATE_STOPS = "a gate described in prose but never invoked from the prompt"
 BOUNCE_TARGET = "human"
 

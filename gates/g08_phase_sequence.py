@@ -28,9 +28,9 @@ from gates._lib import Case, GateResult, run_cli  # noqa: E402
 
 GATE_ID = "G8"
 GATE_NAME = "phase_evidence_sequence"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug", "test")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "test")
 GATE_STOPS = "entering a phase the previous one never earned"
-BOUNCE_TARGET = "orchestrator"
+BOUNCE_TARGET = "dev-orchestrator"
 
 # Ordered ladder. Each entry: phase -> the events that must exist by the time
 # a later phase appears. M-1 is exempt: it is where failures land, and it can

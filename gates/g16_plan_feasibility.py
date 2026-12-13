@@ -42,7 +42,7 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G16"
 GATE_NAME = "plan_feasibility"
-GATE_OWNERS = ("plan", "orchestrator", "dev", "dev-debug")
+GATE_OWNERS = ("plan", "dev-orchestrator", "dev", "dev-debug")
 GATE_STOPS = "an infeasible plan, or one that files a mode it did not recommend"
 BOUNCE_TARGET = "plan"
 

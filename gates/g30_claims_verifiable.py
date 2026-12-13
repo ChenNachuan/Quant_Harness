@@ -63,7 +63,7 @@ from gates._lib import Case, GateResult, run_cli  # noqa: E402
 
 GATE_ID = "G30"
 GATE_NAME = "claims_verifiable"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug", "test", "review", "finalize")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "test", "review", "finalize")
 GATE_STOPS = "narrating a test, a gate or a file that is not in the tree"
 # Review is where an unverifiable claim should have been caught. QUANT-34's
 # two fabrications survived an independent review that read the prose and did

@@ -29,7 +29,7 @@ from gates._lib import Case, GateResult, apply_bypass, run_cli  # noqa: E402
 
 GATE_ID = "G15"
 GATE_NAME = "finalize_hard_checks"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug", "test", "review")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "test", "review")
 GATE_STOPS = "a close-out that any of the seven objective checks would refuse"
 BOUNCE_TARGET = "finalize"
 

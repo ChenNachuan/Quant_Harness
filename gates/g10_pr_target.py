@@ -28,7 +28,7 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G10"
 GATE_NAME = "pr_target_branch"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug")
 GATE_STOPS = "a pull request aimed at main instead of the integration branch"
 BOUNCE_TARGET = "dev"
 PR_URL_RE = re.compile(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)")

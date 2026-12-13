@@ -43,7 +43,7 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G17"
 GATE_NAME = "ctx_judgement_written"
-GATE_OWNERS = ("plan", "dev", "dev-debug", "test", "review", "orchestrator")
+GATE_OWNERS = ("plan", "dev", "dev-debug", "test", "review", "dev-orchestrator")
 GATE_STOPS = "a run that did work and left nothing the next agent could learn from"
 BOUNCE_TARGET = "dev"
 

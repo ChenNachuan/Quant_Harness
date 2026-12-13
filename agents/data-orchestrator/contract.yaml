@@ -1,4 +1,4 @@
-name: data-lead
+name: data-orchestrator
 
 inputs_required: []
 
@@ -11,7 +11,7 @@ produces_required:
     kind: trace_event
 
 hand_off_to:
-  - data-engineer
-  - data-qa
-  - orchestrator
+  - data-backfill
+  - data-diagnostician
+  - dev-orchestrator
   - research-lead

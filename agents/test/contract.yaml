@@ -6,7 +6,7 @@ inputs_required:
   # designed cases against whatever it inferred.
   - key: shared.acceptance
     kind: ctx_field
-    from: orchestrator
+    from: dev-orchestrator
   - key: pr_url
     kind: metadata
     from: dev

@@ -26,7 +26,7 @@ from gates._lib import Case, GateResult, events_with, has, run_cli  # noqa: E402
 
 GATE_ID = "G9"
 GATE_NAME = "plan_matches_diff"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug", "review")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "review")
 GATE_STOPS = "a plan that says one thing and a diff that does another"
 BOUNCE_TARGET = "plan"
 

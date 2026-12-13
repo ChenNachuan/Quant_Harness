@@ -29,9 +29,9 @@ from gates._lib import Case, GateResult, events_with, has, run_cli  # noqa: E402
 
 GATE_ID = "G1"
 GATE_NAME = "task_type_matches_evidence"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug", "test", "review")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "test", "review")
 GATE_STOPS = "a run whose declared task_type contradicts the events it emitted"
-BOUNCE_TARGET = "orchestrator"
+BOUNCE_TARGET = "dev-orchestrator"
 
 
 def infer_task_type(events: list[dict]) -> str:

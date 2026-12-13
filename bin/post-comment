@@ -297,7 +297,7 @@ sys.exit(0 if re.search(r"[一-鿿]", text) else 1)
   case "${ROLE:-}" in
     review|second-review) LIMIT=2000 ;;
     test)                 LIMIT=600  ;;
-    orchestrator)         LIMIT=800  ;;
+    dev-orchestrator|data-orchestrator|orchestrator) LIMIT=800  ;;
     plan)                 LIMIT=1200 ;;
     dev|dev-debug|"")     LIMIT=1200 ;;
     *)                    LIMIT=1200 ;;
@@ -531,7 +531,7 @@ if [ "$DELIVERS" -eq 1 ]; then
   ACTOR="$(printf '%s' "$AGENT" | tr '[:upper:]' '[:lower:]')"
   PROXY=""
   case "$ACTOR" in
-    orchestrator|plan|dev|dev-debug|test|review|finalize|ocr|human) ;;
+    dev-orchestrator|plan|dev|dev-debug|test|review|finalize|data-orchestrator|data-backfill|data-diagnostician|ocr|human) ;;
     *) ACTOR=human; PROXY="$AGENT" ;;
   esac
   TRACE_KEY="${ISSUE_KEY:-$ISSUE}"

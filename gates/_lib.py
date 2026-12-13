@@ -93,8 +93,11 @@ BOUNCE_TARGETS = (
     "dev-debug",   # a real defect found while working, to be root-caused
     "test",        # the test is the artefact that is wrong or missing
     "review",      # the grade needs an external eye
-    "orchestrator",# sequencing, lifecycle, loop-breaking, dispatch decisions
-    "finalize",    # the close-out is what was refused
+    "dev-orchestrator",  # sequencing, lifecycle, loop-breaking, dispatch decisions
+    "data-orchestrator", # data team sequencing, routing, and non-PR close-out
+    "data-backfill",     # data fetch, refetch, backfill, and recalc execution
+    "data-diagnostician",# data validation, cross-source reconciliation, and triage
+    "finalize",          # the close-out is what was refused
     "human",       # the harness itself has to change — agents cannot edit it
 )
 
