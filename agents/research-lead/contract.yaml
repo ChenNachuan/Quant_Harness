@@ -1,0 +1,17 @@
+name: research-lead
+
+inputs_required: []
+
+produces_required:
+  - key: task_started
+    kind: trace_event
+  - key: context_read
+    kind: trace_event
+  - key: handoff_enqueued
+    kind: trace_event
+
+hand_off_to:
+  - quant-researcher
+  - research-reviewer
+  - data-lead
+  - orchestrator

@@ -1,0 +1,22 @@
+name: quant-researcher
+
+inputs_required:
+  - key: shared.goal
+    kind: ctx_field
+    from: research-lead
+  - key: shared.acceptance
+    kind: ctx_field
+    from: research-lead
+
+produces_required:
+  - key: task_started
+    kind: trace_event
+  - key: context_read
+    kind: trace_event
+  - key: writeback
+    kind: trace_event
+
+hand_off_to:
+  - research-reviewer
+  - research-lead
+  - data-lead

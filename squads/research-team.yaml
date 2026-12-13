@@ -1,0 +1,9 @@
+name: research-team
+server_name: Research Team
+description: Factor mining, backtesting, fundamental/technical analysis, and independent research review.
+instructions: research-team.md
+leader: research-lead
+members:
+  - research-lead
+  - quant-researcher
+  - research-reviewer

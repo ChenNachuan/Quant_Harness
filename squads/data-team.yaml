@@ -1,0 +1,9 @@
+name: data-team
+server_name: Data Team
+description: Data ingestion, DQC inspection, refetch, and data contract maintenance.
+instructions: data-team.md
+leader: data-lead
+members:
+  - data-lead
+  - data-engineer
+  - data-qa

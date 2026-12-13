@@ -1,0 +1,14 @@
+name: research-reviewer
+gates: [G1, G4, G8, G13, G15, G17]
+description: Independent research reviewer. Audits experiments for lookahead bias, data leakage, overfitting, and metric consistency.
+instructions: instructions.md
+
+multica:
+  server_name: Research-Reviewer
+  squad: research-team
+  role: reviewer
+  AGENT_PREFIX_TIERS: [core, worker]
+  skills:
+    - code-navigation
+    - ad-factor-analysis
+    - web-search

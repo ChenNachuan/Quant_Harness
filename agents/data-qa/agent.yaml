@@ -1,0 +1,15 @@
+name: data-qa
+gates: [G1, G4, G8, G14, G17]
+description: Data quality assurance. Runs DQC inspections, executes refetches, verifies table coverage, and writes back evidence.
+instructions: instructions.md
+
+multica:
+  server_name: Data-QA
+  squad: data-team
+  role: qa
+  AGENT_PREFIX_TIERS: [core, worker]
+  skills:
+    - ad-api
+    - hithink-finance-data
+    - hithink-finance-market
+    - web-search

@@ -1,0 +1,18 @@
+name: research-reviewer
+
+inputs_required:
+  - key: shared.acceptance
+    kind: ctx_field
+    from: research-lead
+
+produces_required:
+  - key: task_started
+    kind: trace_event
+  - key: context_read
+    kind: trace_event
+  - key: review_verdict
+    kind: trace_event
+
+hand_off_to:
+  - quant-researcher
+  - research-lead

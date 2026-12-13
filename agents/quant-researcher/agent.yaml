@@ -1,0 +1,23 @@
+name: quant-researcher
+gates: [G1, G4, G8, G14, G17]
+description: Quantitative researcher. Runs factor mining, IC/layered backtests, and empirical analyses, reporting reproducible metrics.
+instructions: instructions.md
+
+multica:
+  server_name: Quant-Researcher
+  squad: research-team
+  role: researcher
+  AGENT_PREFIX_TIERS: [core, worker]
+  skills:
+    - ad-factor-analysis
+    - ad-fundamental-analysis
+    - ad-technical-analysis
+    - ad-api
+    - hithink-finance-research
+    - hithink-finance-financials
+    - hithink-finance-fund
+    - hithink-finance-index
+    - hithink-finance-valuation
+    - web-search
+    - mineru
+    - archify
