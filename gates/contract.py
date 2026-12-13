@@ -259,7 +259,7 @@ def _value_of(entry: dict, events: list[dict], meta: dict, ctx: dict | None,
                 # `writeback` is a multiplexed key-value channel (field=...),
                 # so a later comment writeback must not shadow an earlier
                 # named writeback such as `ac_judgements`.
-                if act == "writeback" and eq is not None:
+                if act == "writeback" and field == "field" and eq is not None:
                     if str(v) == str(eq):
                         return v, e
                 else:

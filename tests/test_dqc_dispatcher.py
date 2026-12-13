@@ -309,7 +309,14 @@ class TestDQCDispatcher(unittest.TestCase):
             with mock.patch("dqc.dispatcher.execute_refetch", side_effect=RuntimeError("disk full")):
                 s = dispatch_issues(root, plat, now=now)
             self.assertEqual(s.investigated, 1)
+            self.assertEqual(s.dispatch_errors, 1)
             self.assertTrue(any("DQC-BAD: dispatch failed (disk full)" in w for w in s.warnings))
+
+            from dqc.dispatcher import main as dispatch_main
+
+            with mock.patch("dqc.dispatcher.execute_refetch", side_effect=RuntimeError("disk full")):
+                rc = dispatch_main(["--data-root", str(root), "--platform-root", str(plat)])
+            self.assertEqual(rc, 1)
 
     def test_investigate_and_monitor_not_redispatched_next_day(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -336,6 +343,52 @@ class TestDQCDispatcher(unittest.TestCase):
             self.assertEqual(s2.monitor_escalated, 0)
             reports = list((root / "dqc" / "reports").glob("DQC-INV1_*.md"))
             self.assertEqual(len(reports), 1)
+
+    def test_refetch_cli_guards_non_open_and_records_concrete_action(self) -> None:
+        from unittest import mock
+        from dqc.refetch import RefetchResult, main as refetch_main
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            plat = root / "platform"
+            plat.mkdir()
+            _write_issues(
+                root,
+                [
+                    _make_issue("DQC-CLOSED", "refetch", status="auto_resolved"),
+                    _make_issue("DQC-INV-MANUAL", "investigate", status="open"),
+                ],
+            )
+            rc_closed = refetch_main(
+                ["--issue-id", "DQC-CLOSED", "--data-root", str(root), "--platform-root", str(plat)]
+            )
+            self.assertEqual(rc_closed, 2)
+
+            fake_res = RefetchResult(
+                issue_id="DQC-INV-MANUAL",
+                final_status="auto_resolved",
+                resolution="backfill_from_qdc",
+                primary_source="straightflush",
+                primary_exit_code=1,
+                fallback_source="qdc",
+                fallback_exit_code=0,
+                fallback_used=True,
+            )
+            with mock.patch("dqc.refetch.execute_refetch", return_value=fake_res):
+                rc_ok = refetch_main(
+                    [
+                        "--issue-id",
+                        "DQC-INV-MANUAL",
+                        "--data-root",
+                        str(root),
+                        "--platform-root",
+                        str(plat),
+                    ]
+                )
+            self.assertEqual(rc_ok, 0)
+            lines = updates_path(root).read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertEqual(json.loads(lines[0])["dispatched_action"], "backfill")
 
 
 if __name__ == "__main__":

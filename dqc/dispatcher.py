@@ -63,6 +63,7 @@ class DispatchSummary:
     overdue_issue_ids: list[str] = field(default_factory=list)
     critical_alerts: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    dispatch_errors: int = 0
     dry_run: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -315,6 +316,7 @@ def dispatch_issues(
                         )
                         dispatched_today.add(issue.issue_id)
             except Exception as exc:
+                summary.dispatch_errors += 1
                 summary.warnings.append(f"{issue.issue_id}: dispatch failed ({exc})")
 
         if not dry_run:
@@ -451,9 +453,10 @@ def main(argv: list[str] | None = None) -> int:
             f"resolved={summary.auto_resolved} failed={summary.refetch_failed} "
             f"investigated={summary.investigated} monitored={summary.monitored} "
             f"escalated={summary.monitor_escalated} exempted={summary.exempted} "
-            f"overdue={summary.overdue_count} skipped_same_day={summary.skipped_same_day}"
+            f"overdue={summary.overdue_count} skipped_same_day={summary.skipped_same_day} "
+            f"errors={summary.dispatch_errors}"
         )
-    return 1 if summary.refetch_failed > 0 else 0
+    return 1 if (summary.refetch_failed > 0 or summary.dispatch_errors > 0) else 0
 
 
 if __name__ == "__main__":

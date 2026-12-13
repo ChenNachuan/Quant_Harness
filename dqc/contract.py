@@ -338,8 +338,8 @@ def _compute_trailing_streak(sorted_dates: list[str]) -> int:
         except ValueError:
             break
         delta = (d_curr - d_prev).days
-        # 1 = next calendar day; 2-3 = weekend gap (Fri -> Mon)
-        if 1 <= delta <= 3:
+        # 1 = next calendar day; 3 = true weekend gap (Fri -> Mon)
+        if delta == 1 or (delta == 3 and d_prev.weekday() == 4 and d_curr.weekday() == 0):
             streak += 1
         else:
             break
@@ -362,7 +362,10 @@ class MonitorState:
         if path.is_file():
             try:
                 loaded = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
+                if isinstance(loaded, dict) and all(
+                    isinstance(v, dict) and isinstance(v.get("dates"), list)
+                    for v in loaded.values()
+                ):
                     return cls(data_root, loaded)
             except (json.JSONDecodeError, OSError):
                 pass

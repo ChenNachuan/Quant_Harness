@@ -131,6 +131,31 @@ class TestDQCContract(unittest.TestCase):
             rebuilt = rebuild_monitor_state(issues)
             self.assertEqual(rebuilt, ms.state)
 
+    def test_monitor_state_rebuilds_on_invalid_entry_shape_and_non_weekend_gap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dqc_dir(root).mkdir(parents=True, exist_ok=True)
+            # 2026-11-30 is Mon, 2026-12-03 is Thu (3-day gap is NOT a weekend)
+            issues = [
+                DQCIssue.from_dict(
+                    _sample_issue(
+                        issue_id=f"DQC-G-{idx}",
+                        trade_date=dt,
+                        category="coverage_alert",
+                        severity="MEDIUM",
+                        rule_id="cross_check",
+                        suggested_action="monitor",
+                    )
+                )
+                for idx, dt in enumerate(["2026-11-30", "2026-12-03"], 1)
+            ]
+            monitor_state_path(root).write_text(
+                json.dumps({"bars_daily:cross_check": "bad_shape"}),
+                encoding="utf-8",
+            )
+            ms = MonitorState.load_or_rebuild(root, issues)
+            self.assertEqual(ms.state["bars_daily:cross_check"]["consecutive_days"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

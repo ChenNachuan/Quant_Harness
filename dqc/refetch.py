@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import fcntl
 import json
 import os
 import subprocess
@@ -26,6 +27,7 @@ from dqc.contract import (  # noqa: E402
     DQCIssue,
     DQCIssueUpdate,
     append_issue_update,
+    dqc_dir,
     load_effective_issues,
 )
 
@@ -243,33 +245,54 @@ def main(argv: list[str] | None = None) -> int:
 
     data_root = Path(args.data_root)
     platform_root = Path(args.platform_root)
-    issues, _ = load_effective_issues(data_root)
-    target = next((i for i in issues if i.issue_id == args.issue_id), None)
-    if target is None:
-        print(f"dqc-refetch: issue not found: {args.issue_id}", file=sys.stderr)
-        return 2
 
-    res = execute_refetch(
-        target, platform_root, timeout=args.timeout, dry_run=args.dry_run
-    )
+    lock_fh = None
     if not args.dry_run:
-        now_dt = _dt.datetime.now(_dt.timezone.utc).astimezone()
-        now_iso = now_dt.isoformat(timespec="seconds")
-        today_str = now_dt.date().isoformat()
-        resolved_at = now_iso if res.final_status == "auto_resolved" else None
-        append_issue_update(
-            data_root,
-            DQCIssueUpdate(
-                issue_id=target.issue_id,
-                status=res.final_status,
-                updated_at=now_iso,
-                resolved_at=resolved_at,
-                resolution=res.resolution,
-                dispatched_action=target.suggested_action,
-                dispatch_date=today_str,
-                detail=res.to_dict(),
-            ),
+        dqc_dir(data_root).mkdir(parents=True, exist_ok=True)
+        lock_path = dqc_dir(data_root) / ".dispatch.lock"
+        lock_fh = lock_path.open("a+", encoding="utf-8")
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+
+    try:
+        issues, _ = load_effective_issues(data_root)
+        target = next((i for i in issues if i.issue_id == args.issue_id), None)
+        if target is None:
+            print(f"dqc-refetch: issue not found: {args.issue_id}", file=sys.stderr)
+            return 2
+        if target.status != "open":
+            print(
+                f"dqc-refetch: issue {args.issue_id} is {target.status}, not open",
+                file=sys.stderr,
+            )
+            return 2
+
+        res = execute_refetch(
+            target, platform_root, timeout=args.timeout, dry_run=args.dry_run
         )
+        if not args.dry_run:
+            now_dt = _dt.datetime.now(_dt.timezone.utc).astimezone()
+            now_iso = now_dt.isoformat(timespec="seconds")
+            today_str = now_dt.date().isoformat()
+            resolved_at = now_iso if res.final_status == "auto_resolved" else None
+            append_issue_update(
+                data_root,
+                DQCIssueUpdate(
+                    issue_id=target.issue_id,
+                    status=res.final_status,
+                    updated_at=now_iso,
+                    resolved_at=resolved_at,
+                    resolution=res.resolution,
+                    dispatched_action=("backfill" if res.fallback_used else "refetch"),
+                    dispatch_date=today_str,
+                    detail=res.to_dict(),
+                ),
+            )
+    finally:
+        if lock_fh is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                lock_fh.close()
 
     if args.json:
         print(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
