@@ -522,11 +522,33 @@ def main(argv: list[str] | None = None) -> int:
     # that was missing.
     #
     # Report partial success separately. Retrying the remote write is unsafe.
+    if rc == 0 and verb == "status" and getattr(ns, "status", None) in ("in_review", "blocked"):
+        _notify_feishu_status(str(ns.key), str(ns.status), actor)
     if rc == 0 and metadata_set:
         if not _emit_metadata_writeback(str(ns.key), str(ns.value), str(ns.issue), actor):
             print("mc: metadata updated but trace writeback failed", file=sys.stderr)
             return 3
     return rc
+
+
+def _notify_feishu_status(issue: str, status: str, actor=None) -> None:
+    """Best-effort Feishu notification when an issue enters in_review or blocked."""
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    tools = os.path.join(root, "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    try:
+        import feishu_notify  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return
+    who = (actor or os.environ.get("QUANT_AGENT")
+           or os.environ.get("MULTICA_AGENT_NAME") or "").strip()
+    feishu_notify.notify_human_attention(
+        event=f"status:{status}",
+        issue_key=issue,
+        actor=who,
+        detail=f"Issue 状态已变更为 `{status}`，请人工审查或决策。",
+    )
 
 
 def _emit_metadata_writeback(key: str, value: str, issue: str, actor=None) -> bool:

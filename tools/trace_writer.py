@@ -58,8 +58,9 @@ from gates._lib import _ctx_alias_map, is_int_count  # noqa: E402
 
 ALLOWED_PHASES = ("P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "M-1", "K1")
 
-ALLOWED_ACTORS = ("orchestrator", "plan", "dev", "dev-debug", "test", "review",
-                  "finalize", "ocr", "human")
+ALLOWED_ACTORS = ("dev-orchestrator", "plan", "dev", "dev-debug", "test", "review",
+                  "finalize", "data-orchestrator", "data-backfill",
+                  "data-diagnostician", "ocr", "human")
 
 #: The one actor that is a person. Three actions are a human decision and
 #: nothing else: an agent that can mint a waiver or a production go-ahead can
@@ -645,7 +646,28 @@ def emit_event(workspace: str | Path, phase: str, actor: str, action: str,
 
     with workspace_lock(workspace):
         path.parent.mkdir(parents=True, exist_ok=True)
-        return _append_event(path, workspace, phase, actor, action, data)
+        ev = _append_event(path, workspace, phase, actor, action, data)
+    if action in ("escalate_request", "blocked_set"):
+        _notify_feishu_trace(action, issue_key or "", actor, data)
+    return ev
+
+
+def _notify_feishu_trace(action: str, issue_key: str, actor: str, data: dict) -> None:
+    """Best-effort Feishu notification on escalate_request or blocked_set."""
+    tools_dir = str(Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    try:
+        import feishu_notify  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return
+    detail = str(data.get("reason") or data.get("message") or data.get("summary") or "")
+    feishu_notify.notify_human_attention(
+        event=action,
+        issue_key=issue_key,
+        actor=actor,
+        detail=detail,
+    )
 
 
 def _append_event(path, workspace, phase, actor, action, data):
