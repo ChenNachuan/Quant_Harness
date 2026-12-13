@@ -11,10 +11,19 @@ for Phase 3 (data-diagnostician agent) or human triage.
 from __future__ import annotations
 
 import datetime as _dt
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from dqc.contract import DQCIssue, dqc_dir
+
+_UNSAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def sanitize_issue_id(issue_id: str) -> str:
+    """Sanitize an issue_id so it is safe to embed in a report filename."""
+    cleaned = _UNSAFE_ID_RE.sub("_", issue_id).replace("..", "_").lstrip(".")
+    return cleaned or "issue"
 
 
 @dataclass
@@ -81,7 +90,8 @@ def run_investigation(
     now_dt = now or _dt.datetime.now(_dt.timezone.utc).astimezone()
     ts_slug = now_dt.strftime("%Y%m%dT%H%M%S")
     reports_dir = dqc_dir(data_root) / "reports"
-    report_path = reports_dir / f"{issue.issue_id}_{ts_slug}.md"
+    safe_id = sanitize_issue_id(issue.issue_id)
+    report_path = reports_dir / f"{safe_id}_{ts_slug}.md"
 
     if not dry_run:
         reports_dir.mkdir(parents=True, exist_ok=True)

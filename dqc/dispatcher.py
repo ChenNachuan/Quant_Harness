@@ -24,7 +24,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+if __name__ == "__main__":
+    _repo_root = str(Path(__file__).resolve().parent.parent)
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
 
 from dqc.contract import (  # noqa: E402
     DQCIssue,
@@ -36,6 +39,7 @@ from dqc.contract import (  # noqa: E402
     exemptions_pending_path,
     load_dispatched_today,
     load_effective_issues,
+    load_ever_dispatched,
 )
 from dqc.investigate import run_investigation  # noqa: E402
 from dqc.refetch import DEFAULT_TIMEOUT_SEC, execute_refetch  # noqa: E402
@@ -74,16 +78,34 @@ def send_webhook(webhook_url: str, title: str, text: str) -> tuple[bool, str]:
         "text": {"content": f"[{title}]\n{text}"},
     }
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        webhook_url,
-        data=data,
-        headers={"Content-Type": "application/json; charset=utf-8"},
-        method="POST",
-    )
     try:
+        req = urllib.request.Request(
+            webhook_url,
+            data=data,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
         with urllib.request.urlopen(req, timeout=10) as resp:
-            return (200 <= resp.status < 300), f"http {resp.status}"
-    except (urllib.error.URLError, OSError) as exc:
+            if not (200 <= resp.status < 300):
+                return False, f"http {resp.status}"
+            raw_body = resp.read().decode("utf-8", errors="replace").strip()
+            if raw_body:
+                try:
+                    body = json.loads(raw_body)
+                except json.JSONDecodeError:
+                    body = None
+                if isinstance(body, dict):
+                    if body.get("errcode", 0) != 0:
+                        return False, f"dingtalk errcode={body['errcode']}: {body.get('errmsg', '')}"
+                    if body.get("code", 0) != 0:
+                        return False, f"feishu code={body['code']}: {body.get('msg', '')}"
+                    if body.get("StatusCode", 0) != 0:
+                        return False, (
+                            f"feishu StatusCode={body['StatusCode']}: "
+                            f"{body.get('StatusMessage', '')}"
+                        )
+            return True, f"http {resp.status}"
+    except (urllib.error.URLError, OSError, ValueError) as exc:
         return False, str(exc)
 
 
@@ -142,6 +164,9 @@ def dispatch_issues(
     try:
         effective, warnings = load_effective_issues(data_root)
         dispatched_today = load_dispatched_today(data_root, today_str)
+        dispatched_once = load_ever_dispatched(
+            data_root, ("investigate", "monitor", "monitor_escalated")
+        )
         monitor_state = MonitorState.load_or_rebuild(data_root, effective)
 
         summary = DispatchSummary(
@@ -157,75 +182,57 @@ def dispatch_issues(
             if issue.issue_id in dispatched_today:
                 summary.skipped_same_day += 1
                 continue
+            if issue.issue_id in dispatched_once:
+                continue
 
-            action = issue.suggested_action
-            if action in ("refetch", "backfill"):
-                if platform_root is None:
-                    summary.warnings.append(
-                        f"{issue.issue_id}: skipped {action} (QUANT_PLATFORM_ROOT unset)"
+            try:
+                action = issue.suggested_action
+                if action in ("refetch", "backfill"):
+                    if platform_root is None:
+                        summary.warnings.append(
+                            f"{issue.issue_id}: skipped {action} (QUANT_PLATFORM_ROOT unset)"
+                        )
+                        continue
+                    res = execute_refetch(
+                        issue,
+                        platform_root,
+                        timeout=timeout,
+                        dry_run=dry_run,
+                        runner=runner,
                     )
-                    continue
-                res = execute_refetch(
-                    issue,
-                    platform_root,
-                    timeout=timeout,
-                    dry_run=dry_run,
-                    runner=runner,
-                )
-                if res.final_status == "auto_resolved":
-                    summary.auto_resolved += 1
-                else:
-                    summary.refetch_failed += 1
-                if res.needs_critical_alert:
-                    msg = (
-                        f"DQC CRITICAL: {issue.issue_id} ({issue.asset_type} {issue.trade_date}) "
-                        f"{res.resolution}: {res.error_summary}"
-                    )
-                    summary.critical_alerts.append(msg)
-                    if webhook_url and not dry_run:
-                        ok, detail = notifier(webhook_url, "DQC CRITICAL", msg)
-                        if not ok:
-                            summary.warnings.append(f"webhook failed: {detail}")
-                if not dry_run:
-                    append_issue_update(
-                        data_root,
-                        DQCIssueUpdate(
-                            issue_id=issue.issue_id,
-                            status=res.final_status,
-                            updated_at=now_iso,
-                            resolved_at=now_iso if res.final_status == "auto_resolved" else None,
-                            resolution=res.resolution,
-                            dispatched_action=action,
-                            dispatch_date=today_str,
-                            detail=res.to_dict(),
-                        ),
-                    )
-                    dispatched_today.add(issue.issue_id)
+                    if res.final_status == "auto_resolved":
+                        summary.auto_resolved += 1
+                    else:
+                        summary.refetch_failed += 1
+                    if res.needs_critical_alert:
+                        msg = (
+                            f"DQC CRITICAL: {issue.issue_id} ({issue.asset_type} {issue.trade_date}) "
+                            f"{res.resolution}: {res.error_summary}"
+                        )
+                        summary.critical_alerts.append(msg)
+                        if webhook_url and not dry_run:
+                            ok, detail = notifier(webhook_url, "DQC CRITICAL", msg)
+                            if not ok:
+                                summary.warnings.append(f"webhook failed: {detail}")
+                    if not dry_run:
+                        append_issue_update(
+                            data_root,
+                            DQCIssueUpdate(
+                                issue_id=issue.issue_id,
+                                status=res.final_status,
+                                updated_at=now_iso,
+                                resolved_at=now_iso if res.final_status == "auto_resolved" else None,
+                                resolution=res.resolution,
+                                dispatched_action=action,
+                                dispatch_date=today_str,
+                                detail=res.to_dict(),
+                            ),
+                        )
+                        dispatched_today.add(issue.issue_id)
 
-            elif action == "investigate":
-                inv = run_investigation(issue, data_root, dry_run=dry_run, now=now_dt)
-                summary.investigated += 1
-                if not dry_run:
-                    append_issue_update(
-                        data_root,
-                        DQCIssueUpdate(
-                            issue_id=issue.issue_id,
-                            status="open",
-                            updated_at=now_iso,
-                            resolution=f"investigation_report:{inv.report_path.name}",
-                            dispatched_action="investigate",
-                            dispatch_date=today_str,
-                        ),
-                    )
-                    dispatched_today.add(issue.issue_id)
-
-            elif action == "monitor":
-                streak = monitor_state.record_trigger(
-                    issue.asset_type, issue.rule_id, issue.trade_date
-                )
-                if streak >= MONITOR_ESCALATION_DAYS:
+                elif action == "investigate":
                     inv = run_investigation(issue, data_root, dry_run=dry_run, now=now_dt)
-                    summary.monitor_escalated += 1
+                    summary.investigated += 1
                     if not dry_run:
                         append_issue_update(
                             data_root,
@@ -233,56 +240,82 @@ def dispatch_issues(
                                 issue_id=issue.issue_id,
                                 status="open",
                                 updated_at=now_iso,
-                                resolution=f"escalated_to_investigate_after_{streak}d:{inv.report_path.name}",
-                                dispatched_action="monitor_escalated",
+                                resolution=f"investigation_report:{inv.report_path.name}",
+                                dispatched_action="investigate",
                                 dispatch_date=today_str,
-                                detail={"consecutive_days": streak},
                             ),
                         )
                         dispatched_today.add(issue.issue_id)
-                else:
-                    summary.monitored += 1
-                    if not dry_run:
-                        append_issue_update(
-                            data_root,
-                            DQCIssueUpdate(
-                                issue_id=issue.issue_id,
-                                status="open",
-                                updated_at=now_iso,
-                                resolution=f"monitored_streak_{streak}d",
-                                dispatched_action="monitor",
-                                dispatch_date=today_str,
-                                detail={"consecutive_days": streak},
-                            ),
-                        )
-                        dispatched_today.add(issue.issue_id)
+                        dispatched_once.add(issue.issue_id)
 
-            elif action == "exempt":
-                summary.exempted += 1
-                if not dry_run:
-                    append_jsonl_locked(
-                        exemptions_pending_path(data_root),
-                        {
-                            "issue_id": issue.issue_id,
-                            "asset_type": issue.asset_type,
-                            "rule_id": issue.rule_id,
-                            "action_params": issue.action_params,
-                            "recorded_at": now_iso,
-                        },
+                elif action == "monitor":
+                    streak = monitor_state.record_trigger(
+                        issue.asset_type, issue.rule_id, issue.trade_date
                     )
-                    append_issue_update(
-                        data_root,
-                        DQCIssueUpdate(
-                            issue_id=issue.issue_id,
-                            status="exempted",
-                            updated_at=now_iso,
-                            resolved_at=now_iso,
-                            resolution="added_to_exemptions",
-                            dispatched_action="exempt",
-                            dispatch_date=today_str,
-                        ),
-                    )
-                    dispatched_today.add(issue.issue_id)
+                    if streak >= MONITOR_ESCALATION_DAYS:
+                        inv = run_investigation(issue, data_root, dry_run=dry_run, now=now_dt)
+                        summary.monitor_escalated += 1
+                        if not dry_run:
+                            append_issue_update(
+                                data_root,
+                                DQCIssueUpdate(
+                                    issue_id=issue.issue_id,
+                                    status="open",
+                                    updated_at=now_iso,
+                                    resolution=f"escalated_to_investigate_after_{streak}d:{inv.report_path.name}",
+                                    dispatched_action="monitor_escalated",
+                                    dispatch_date=today_str,
+                                    detail={"consecutive_days": streak},
+                                ),
+                            )
+                            dispatched_today.add(issue.issue_id)
+                            dispatched_once.add(issue.issue_id)
+                    else:
+                        summary.monitored += 1
+                        if not dry_run:
+                            append_issue_update(
+                                data_root,
+                                DQCIssueUpdate(
+                                    issue_id=issue.issue_id,
+                                    status="open",
+                                    updated_at=now_iso,
+                                    resolution=f"monitored_streak_{streak}d",
+                                    dispatched_action="monitor",
+                                    dispatch_date=today_str,
+                                    detail={"consecutive_days": streak},
+                                ),
+                            )
+                            dispatched_today.add(issue.issue_id)
+                            dispatched_once.add(issue.issue_id)
+
+                elif action == "exempt":
+                    summary.exempted += 1
+                    if not dry_run:
+                        append_jsonl_locked(
+                            exemptions_pending_path(data_root),
+                            {
+                                "issue_id": issue.issue_id,
+                                "asset_type": issue.asset_type,
+                                "rule_id": issue.rule_id,
+                                "action_params": issue.action_params,
+                                "recorded_at": now_iso,
+                            },
+                        )
+                        append_issue_update(
+                            data_root,
+                            DQCIssueUpdate(
+                                issue_id=issue.issue_id,
+                                status="exempted",
+                                updated_at=now_iso,
+                                resolved_at=now_iso,
+                                resolution="added_to_exemptions",
+                                dispatched_action="exempt",
+                                dispatch_date=today_str,
+                            ),
+                        )
+                        dispatched_today.add(issue.issue_id)
+            except Exception as exc:
+                summary.warnings.append(f"{issue.issue_id}: dispatch failed ({exc})")
 
         if not dry_run:
             monitor_state.save()

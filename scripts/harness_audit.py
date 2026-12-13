@@ -46,7 +46,7 @@ AGENT_PROSE = ("prompts/*.md", "rules/*.md", "agents/*/instructions.md",
 
 #: Where executable definitions live. `tests/` is excluded: a test helper is
 #: used by discovery, not by name, and flagging those is noise.
-CODE_DIRS = ("gates", "tools", "bin", "scripts")
+CODE_DIRS = ("gates", "tools", "bin", "scripts", "dqc")
 
 #: Names that are entry points in their own right -- found by a loader, a CLI
 #: dispatcher or a test runner rather than by being written somewhere. A name

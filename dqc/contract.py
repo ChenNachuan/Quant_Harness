@@ -265,6 +265,24 @@ def load_dispatched_today(data_root: Path, today_str: str) -> set[str]:
     return dispatched
 
 
+def load_ever_dispatched(
+    data_root: Path,
+    actions: tuple[str, ...] | set[str],
+) -> set[str]:
+    """Return issue_ids that have ever been dispatched with one of `actions`."""
+    raw_updates, _ = _read_jsonl_lines(updates_path(data_root))
+    action_set = set(actions)
+    dispatched: set[str] = set()
+    for raw in raw_updates:
+        try:
+            upd = DQCIssueUpdate.from_dict(raw)
+        except (KeyError, ValueError):
+            continue
+        if upd.dispatched_action in action_set:
+            dispatched.add(upd.issue_id)
+    return dispatched
+
+
 def append_jsonl_locked(path: Path, payload: dict[str, Any]) -> None:
     """Append one JSON object line to `path` under an exclusive advisory flock."""
     path.parent.mkdir(parents=True, exist_ok=True)

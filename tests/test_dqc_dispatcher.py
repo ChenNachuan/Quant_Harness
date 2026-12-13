@@ -15,7 +15,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from dqc.contract import DQCIssue, issues_path, load_effective_issues, updates_path  # noqa: E402
-from dqc.dispatcher import dispatch_issues  # noqa: E402
+from dqc.dispatcher import dispatch_issues, send_webhook  # noqa: E402
+from dqc.investigate import run_investigation  # noqa: E402
 
 
 def _make_issue(issue_id: str, action: str, **overrides) -> dict:
@@ -232,6 +233,109 @@ class TestDQCDispatcher(unittest.TestCase):
             self.assertEqual(s.exempted, 1)
             self.assertFalse(updates_path(root).exists())
             self.assertFalse((root / "dqc" / "reports").exists())
+
+    def test_investigate_sanitizes_issue_id_path(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            issue = DQCIssue.from_dict(_make_issue("../../evil/id", "investigate"))
+            now = _dt.datetime.fromisoformat("2026-11-30T16:15:00+08:00")
+            res = run_investigation(issue, root, now=now)
+            reports_dir = (root / "dqc" / "reports").resolve()
+            self.assertEqual(res.report_path.resolve().parent, reports_dir)
+            self.assertTrue(res.report_path.is_file())
+            self.assertNotIn("/", res.report_path.name)
+            self.assertNotIn("..", res.report_path.name)
+
+    def test_send_webhook_malformed_url_and_platform_errors(self) -> None:
+        from unittest import mock
+
+        ok, detail = send_webhook("not-a-url", "t", "m")
+        self.assertFalse(ok)
+        self.assertTrue(detail)
+
+        class _FakeResp:
+            def __init__(self, status: int, body: str) -> None:
+                self.status = status
+                self._body = body.encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args) -> None:
+                return None
+
+        with mock.patch(
+            "urllib.request.urlopen",
+            return_value=_FakeResp(200, json.dumps({"errcode": 310000, "errmsg": "bad sign"})),
+        ):
+            ok, detail = send_webhook("https://example.invalid/hook", "t", "m")
+            self.assertFalse(ok)
+            self.assertIn("310000", detail)
+
+        with mock.patch(
+            "urllib.request.urlopen",
+            return_value=_FakeResp(200, json.dumps({"code": 19001, "msg": "invalid param"})),
+        ):
+            ok, detail = send_webhook("https://example.invalid/hook", "t", "m")
+            self.assertFalse(ok)
+            self.assertIn("19001", detail)
+
+        with mock.patch(
+            "urllib.request.urlopen",
+            return_value=_FakeResp(200, json.dumps({"code": 0, "msg": "ok"})),
+        ):
+            ok, _ = send_webhook("https://example.invalid/hook", "t", "m")
+            self.assertTrue(ok)
+
+    def test_per_issue_error_isolation(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            plat = root / "platform"
+            plat.mkdir()
+            _write_issues(
+                root,
+                [
+                    _make_issue("DQC-BAD", "refetch"),
+                    _make_issue("DQC-OK", "investigate"),
+                ],
+            )
+
+            now = _dt.datetime.fromisoformat("2026-11-30T16:15:00+08:00")
+            with mock.patch("dqc.dispatcher.execute_refetch", side_effect=RuntimeError("disk full")):
+                s = dispatch_issues(root, plat, now=now)
+            self.assertEqual(s.investigated, 1)
+            self.assertTrue(any("DQC-BAD: dispatch failed (disk full)" in w for w in s.warnings))
+
+    def test_investigate_and_monitor_not_redispatched_next_day(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            plat = root / "platform"
+            plat.mkdir()
+            _write_issues(
+                root,
+                [
+                    _make_issue("DQC-INV1", "investigate"),
+                    _make_issue("DQC-MON1", "monitor", trade_date="2026-11-30"),
+                ],
+            )
+            day1 = _dt.datetime.fromisoformat("2026-11-30T16:15:00+08:00")
+            day2 = _dt.datetime.fromisoformat("2026-12-01T16:15:00+08:00")
+
+            s1 = dispatch_issues(root, plat, now=day1)
+            self.assertEqual(s1.investigated, 1)
+            self.assertEqual(s1.monitored, 1)
+
+            s2 = dispatch_issues(root, plat, now=day2)
+            self.assertEqual(s2.investigated, 0)
+            self.assertEqual(s2.monitored, 0)
+            self.assertEqual(s2.monitor_escalated, 0)
+            reports = list((root / "dqc" / "reports").glob("DQC-INV1_*.md"))
+            self.assertEqual(len(reports), 1)
 
 
 if __name__ == "__main__":

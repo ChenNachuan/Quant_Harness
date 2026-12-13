@@ -999,7 +999,7 @@ fi
 
 for f in bin/ctx bin/mention bin/post-comment \
          bin/orch-reconcile bin/plan-intake bin/gate-bypass bin/prod-approve \
-         bin/third-party-review bin/mc \
+         bin/third-party-review bin/mc bin/dqc-dispatch bin/dqc-refetch \
          hooks/guard-mention.sh hooks/require-context.sh; do
   if [ "$HAVE_GIT" = 1 ]; then
     if git ls-files -s -- "$f" 2>/dev/null | grep -q '^100755'; then
@@ -1026,7 +1026,7 @@ if [ -n "$SYS_PY" ]; then
   if "$SYS_PY" -c 'import py_compile,sys
 from pathlib import Path
 bad=[]
-for root in ("gates","tools","bin","hooks","scripts"):
+for root in ("gates","tools","bin","hooks","scripts","dqc"):
     for p in sorted(Path(root).rglob("*.py")):
         if "__pycache__" in str(p): continue
         try: py_compile.compile(str(p), doraise=True)
@@ -6022,9 +6022,11 @@ else
 fi
 
 if bin/dqc-dispatch --self-test >/dev/null 2>&1 \
+   && bin/dqc-refetch --help >/dev/null 2>&1 \
    && [ -x "$WS/bin/dqc-dispatch" ] \
    && "$WS/bin/dqc-dispatch" --self-test >/dev/null 2>&1 \
-   && [ -x "$WS/bin/dqc-refetch" ]; then
+   && [ -x "$WS/bin/dqc-refetch" ] \
+   && "$WS/bin/dqc-refetch" --help >/dev/null 2>&1; then
   ok "dqc-dispatch self-test and assembled dqc/ binaries pass"
 else
   bad "dqc-dispatch self-test or assembled bin/dqc-* failed"
