@@ -156,6 +156,31 @@ class TestDQCContract(unittest.TestCase):
             ms = MonitorState.load_or_rebuild(root, issues)
             self.assertEqual(ms.state["bars_daily:cross_check"]["consecutive_days"], 1)
 
+            # Empty dict or non-string dates list also triggers rebuild
+            monitor_state_path(root).write_text("{}", encoding="utf-8")
+            ms_empty = MonitorState.load_or_rebuild(root, issues)
+            self.assertEqual(ms_empty.state["bars_daily:cross_check"]["consecutive_days"], 1)
+
+            monitor_state_path(root).write_text(
+                json.dumps({"bars_daily:cross_check": {"dates": [1, 2]}}),
+                encoding="utf-8",
+            )
+            ms_bad_dates = MonitorState.load_or_rebuild(root, issues)
+            self.assertEqual(ms_bad_dates.state["bars_daily:cross_check"]["consecutive_days"], 1)
+
+    def test_invalid_utf8_line_degrades_to_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ip = issues_path(root)
+            ip.parent.mkdir(parents=True, exist_ok=True)
+            ip.write_bytes(
+                b"\xff\xfe\xfd\n"
+                + (json.dumps(_sample_issue(issue_id="DQC-UTF8")) + "\n").encode("utf-8")
+            )
+            issues, warnings = load_effective_issues(root)
+            self.assertEqual([i.issue_id for i in issues], ["DQC-UTF8"])
+            self.assertEqual(len(warnings), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

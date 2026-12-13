@@ -246,6 +246,25 @@ class TestDQCDispatcher(unittest.TestCase):
             self.assertNotIn("/", res.report_path.name)
             self.assertNotIn("..", res.report_path.name)
 
+    def test_investigate_same_second_no_overwrite_and_scalar_tickers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            issue = DQCIssue.from_dict(
+                _make_issue(
+                    "DQC-DUP",
+                    "investigate",
+                    action_params={"sample_tickers": "600519.SH"},
+                )
+            )
+            now = _dt.datetime.fromisoformat("2026-11-30T16:15:00+08:00")
+            r1 = run_investigation(issue, root, now=now)
+            r2 = run_investigation(issue, root, now=now)
+            self.assertNotEqual(r1.report_path, r2.report_path)
+            self.assertTrue(r1.report_path.is_file())
+            self.assertTrue(r2.report_path.is_file())
+            self.assertIn("600519.SH", r1.report_path.read_text(encoding="utf-8"))
+            self.assertNotIn("6, 0, 0", r1.report_path.read_text(encoding="utf-8"))
+
     def test_send_webhook_malformed_url_and_platform_errors(self) -> None:
         from unittest import mock
 

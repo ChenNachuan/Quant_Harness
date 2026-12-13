@@ -251,7 +251,15 @@ def main(argv: list[str] | None = None) -> int:
         dqc_dir(data_root).mkdir(parents=True, exist_ok=True)
         lock_path = dqc_dir(data_root) / ".dispatch.lock"
         lock_fh = lock_path.open("a+", encoding="utf-8")
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock_fh.close()
+            print(
+                "dqc-refetch: busy (another dispatch/refetch instance is running)",
+                file=sys.stderr,
+            )
+            return 2
 
     try:
         issues, _ = load_effective_issues(data_root)

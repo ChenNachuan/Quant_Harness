@@ -43,7 +43,13 @@ def render_investigation_markdown(issue: DQCIssue, generated_at: str) -> str:
         if params.get("max_abs_diff") is not None
         else issue.max_abs_diff
     )
-    tickers = params.get("sample_tickers") or issue.sample_tickers or []
+    raw_tickers = params.get("sample_tickers")
+    if raw_tickers is None:
+        tickers = issue.sample_tickers or []
+    elif isinstance(raw_tickers, (list, tuple)):
+        tickers = list(raw_tickers)
+    else:
+        tickers = [raw_tickers]
     tickers_str = ", ".join(str(t) for t in tickers) if tickers else "(none)"
 
     lines = [
@@ -98,7 +104,17 @@ def run_investigation(
         content = render_investigation_markdown(
             issue, now_dt.isoformat(timespec="seconds")
         )
-        report_path.write_text(content, encoding="utf-8")
+        idx = 0
+        while True:
+            suffix = "" if idx == 0 else f"_{idx}"
+            candidate = reports_dir / f"{safe_id}_{ts_slug}{suffix}.md"
+            try:
+                with candidate.open("x", encoding="utf-8") as fh:
+                    fh.write(content)
+                report_path = candidate
+                break
+            except FileExistsError:
+                idx += 1
 
     return InvestigationResult(
         issue_id=issue.issue_id,

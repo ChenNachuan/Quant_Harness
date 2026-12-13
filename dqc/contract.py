@@ -192,7 +192,7 @@ def _read_jsonl_lines(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
         return [], []
     records: list[dict[str, Any]] = []
     warnings: list[str] = []
-    with path.open("r", encoding="utf-8") as fh:
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
         for lineno, line in enumerate(fh, start=1):
             stripped = line.strip()
             if not stripped:
@@ -362,9 +362,15 @@ class MonitorState:
         if path.is_file():
             try:
                 loaded = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict) and all(
-                    isinstance(v, dict) and isinstance(v.get("dates"), list)
-                    for v in loaded.values()
+                if (
+                    isinstance(loaded, dict)
+                    and loaded
+                    and all(
+                        isinstance(v, dict)
+                        and isinstance(v.get("dates"), list)
+                        and all(isinstance(d, str) for d in v["dates"])
+                        for v in loaded.values()
+                    )
                 ):
                     return cls(data_root, loaded)
             except (json.JSONDecodeError, OSError):
