@@ -86,9 +86,9 @@ nobody could check — say so and hand back rather than inventing a plan.
 ## Gates I run
 
 ```bash
-for p in gates/g16_plan_feasibility gates/g17_ctx_coverage gates/g23_assignment_dispatched gates/g25_plan_before_work gates/g28_roadmap_advanced gates/g29_plan_description_settled; do python3 $p.py --workspace .; done
+for p in gates/g16_plan_feasibility.py gates/g17_ctx_coverage.py gates/g23_assignment_dispatched.py gates/g25_plan_before_work.py gates/g28_roadmap_advanced.py gates/g29_plan_description_settled.py; do python3 "$p" --workspace . || exit 1; done
 ```
 
 ## Gates I run
 
-`for p in gates/g*.py; do python3 $p.py --workspace .; done  # mine: G16 G17 G23 G25 G28 G29`
+`for p in gates/g*.py; do python3 "$p" --workspace . || exit 1; done  # mine: G16 G17 G23 G25 G28 G29`

@@ -21,8 +21,8 @@ must never provision a skill, an agent or a squad either: a record that setup
 conjured into being has no review behind it. `scripts/verify.sh` §16 enforces
 both halves.
 
-Lives in scripts/ and is deliberately not copied into the assembled workspaces
-root: an agent that could rewrite its own instructions is not a gate.
+The runtime imports the template and prompt helpers. Live rollout is restricted
+to the operator checkout.
 """
 
 from __future__ import annotations
@@ -216,21 +216,28 @@ MULTICA: str | None = None
 
 def run_multica(args: list[str], check: bool = True) -> str:
     global MULTICA
+    if (".quant-releases" in REPO_ROOT.parts or os.environ.get("MULTICA_TASK_ID")
+            or os.environ.get("MULTICA_AGENT_ID")):
+        raise SyncError("rollout requires the operator checkout")
     if MULTICA is None:
         MULTICA = find_multica()
-    proc = subprocess.run(
-        [MULTICA, *args], capture_output=True, text=True, timeout=120, check=False
-    )
-    if check and proc.returncode != 0:
-        raise SyncError(
-            f"multica {' '.join(args)} failed ({proc.returncode}): "
-            f"{(proc.stderr or proc.stdout).strip()[:400]}"
+    command = " ".join(args[:2])
+    try:
+        proc = subprocess.run(
+            [MULTICA, *args], capture_output=True, text=True, timeout=120, check=False
         )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SyncError(f"multica {command} failed ({type(exc).__name__})") from None
+    if check and proc.returncode != 0:
+        raise SyncError(f"multica {command} failed ({proc.returncode})")
     return proc.stdout
 
 
 def run_json(args: list[str]):
-    return json.loads(run_multica(args))
+    try:
+        return json.loads(run_multica(args))
+    except ValueError as exc:
+        raise SyncError("multica returned invalid JSON") from exc
 
 
 # ── template loading ─────────────────────────────────────────────────────────
@@ -309,7 +316,10 @@ def harness_root() -> str:
 def rewrite_harness_paths(text: str) -> str:
     """`bin/ctx` -> `$HARNESS_ROOT/bin/ctx`. Idempotent."""
     text = _HARNESS_DOT_SLASH_RE.sub(r"\1/", text)
-    return _HARNESS_PATH_RE.sub(r"$HARNESS_ROOT/\1/", text)
+    rewritten = _HARNESS_PATH_RE.sub(r"$HARNESS_ROOT/\1/", text)
+    # A shell glob must remain unquoted, while its root can contain spaces.
+    return rewritten.replace("for p in $HARNESS_ROOT/gates/g*.py",
+                             'for p in "$HARNESS_ROOT"/gates/g*.py')
 
 
 def postprocess_instructions(text: str, label: str) -> str:
@@ -617,18 +627,13 @@ def main() -> int:
             raise SyncError(f"no agent named {args.only!r} under agents/")
 
     live_agents, live_skills, live_squads = resolve_ids()
+    pending = []
     changes = 0
 
     def apply(desc: str, argv: list[str]) -> None:
         nonlocal changes
         changes += 1
-        if args.dry_run:
-            print(f"  would  {desc}")
-            return
-        print(f"  apply  {desc}")
-        if args.verbose:
-            print(f"         $ multica {' '.join(argv)}")
-        run_multica(argv)
+        pending.append((desc, argv))
 
     print(f"harness -> multica ({'dry-run' if args.dry_run else 'apply'})")
     print(f"  agents: {len(agents)}   squads: {len(squads)}")
@@ -790,6 +795,16 @@ def main() -> int:
             else:
                 print(f"  keep   member {mname} ({role})")
 
+    # No server mutation until every selected reference has resolved.
+    for i, (desc, argv) in enumerate(pending):
+        print("  would " if args.dry_run else "  apply ", desc, argv[:3])
+        if args.verbose:
+            print("         flags", [arg for arg in argv if arg.startswith("--")])
+        if not args.dry_run:
+            try:
+                run_multica(argv)
+            except (SyncError, subprocess.TimeoutExpired) as exc:
+                raise SyncError(f"rollout stopped at {i+1}/{changes} after {i} updates: {exc}") from exc
     print()
     if args.dry_run:
         print(f"verify: {changes} change(s) pending (dry-run, nothing written)")

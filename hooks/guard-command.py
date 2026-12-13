@@ -165,12 +165,15 @@ def split_commands(cmd: str) -> list[str]:
     i, n = 0, len(cmd)
     while i < n:
         ch = cmd[i]
+        # An unquoted backslash escapes the next byte. In double quotes
+        # and unquoted text a continued newline disappears before splitting.
+        if ch == "\\" and quote != "'" and i + 1 < n:
+            if cmd[i + 1] != "\n":
+                cur.extend((ch, cmd[i + 1]))
+            i += 2
+            continue
         if quote:
             cur.append(ch)
-            if ch == "\\" and quote != "'" and i + 1 < n:
-                cur.append(cmd[i + 1])
-                i += 2
-                continue
             if ch == quote:
                 quote = None
             i += 1
@@ -275,12 +278,11 @@ def tokenize(segment: str) -> list[str]:
     try:
         return shlex.split(segment, comments=True, posix=True)
     except ValueError:
-        return segment.split()
+        raise ValueError("cannot parse shell quoting")
 
 
-def command_word(segment: str) -> str:
-    """The word in command position, after assignments, wrappers and their operands."""
-    toks = tokenize(segment)
+def command_word(toks: list[str]) -> int | None:
+    """Index of the command after wrappers, assignments and their operands."""
     i = 0
     pending_value = False
     bare_operand = False
@@ -307,11 +309,11 @@ def command_word(segment: str) -> str:
         if t in SHELL_KEYWORDS:
             i += 1
             continue
-        if t in PREFIX_WORDS:
+        if _basename(t) in PREFIX_WORDS:
             if t == "command" and i + 1 < len(toks) and toks[i + 1] in ("-v", "-V"):
                 # `command -v X` is a lookup, not a call.
-                return ""
-            bare_operand = t in BARE_OPERAND_WRAPPERS
+                return None
+            bare_operand = _basename(t) in BARE_OPERAND_WRAPPERS
             i += 1
             continue
         if bare_operand:
@@ -319,8 +321,8 @@ def command_word(segment: str) -> str:
             bare_operand = False
             i += 1
             continue
-        return t
-    return ""
+        return i
+    return None
 
 
 def _basename(word: str) -> str:
@@ -344,19 +346,29 @@ def shell_payload(toks: list[str]) -> str | None:
     return None
 
 
-def _pr_base(toks: list[str]) -> str | None:
-    """The value of --base / -B, or None when it was never given."""
-    i = 0
-    while i < len(toks):
-        t = toks[i]
-        if t in ("--base", "-B") and i + 1 < len(toks):
-            return toks[i + 1] or None
-        if t.startswith("--base="):
-            return t.split("=", 1)[1] or None
-        if t.startswith("-B") and len(t) > 2:
-            return t[2:] or None
-        i += 1
-    return None
+# Options whose separate operand may itself look like a base flag.
+PR_VALUE_FLAGS = {
+    "-a", "--assignee", "-b", "--body", "-F", "--body-file", "-H", "--head",
+    "-l", "--label", "-m", "--milestone", "-p", "--project", "--recover",
+    "-r", "--reviewer", "-T", "--template", "-t", "--title", "-R", "--repo",
+}
+
+
+def _pr_bases(toks: list[str]) -> list[str]:
+    bases = []
+    args = iter(toks)
+    for t in args:
+        if t == "--":
+            break
+        if t in PR_VALUE_FLAGS:
+            next(args, None)
+        elif t in ("--base", "-B"):
+            bases.append(next(args, ""))
+        elif t.startswith("--base="):
+            bases.append(t.partition("=")[2])
+        elif t.startswith("-B"):
+            bases.append(t[2:].removeprefix("="))
+    return bases
 
 
 def _is_pr_create(toks: list[str]) -> bool:
@@ -378,10 +390,10 @@ def _runs_human_decision(toks: list[str], word: str) -> bool:
     rest = toks
     if base in SHELLS and not any(_is_flag(t) and "c" in t.lstrip("-").split("=", 1)[0]
                                   for t in toks[1:2]):
-        for t in toks[1:]:
+        for i, t in enumerate(toks[1:], 1):
             if not _is_flag(t):
                 base = _basename(t)
-                rest = toks[toks.index(t):]
+                rest = toks[i:]
                 break
 
     if base in HUMAN_ONLY_TOOLS:
@@ -391,8 +403,11 @@ def _runs_human_decision(toks: list[str], word: str) -> bool:
         return True
     if any(_basename(t) in TRACE_WRITER_NAMES for t in rest):
         for i, t in enumerate(rest):
-            if t == "--action" and i + 1 < len(rest) \
-                    and rest[i + 1] in HUMAN_ONLY_TRACE_ACTIONS:
+            flag, eq, value = t.partition("=")
+            if not eq:
+                value = rest[i + 1] if i + 1 < len(rest) else ""
+            if ((flag == "--action" and value in HUMAN_ONLY_TRACE_ACTIONS)
+                    or (flag == "--actor" and value == "human")):
                 return True
     return False
 
@@ -415,6 +430,11 @@ def _check_text(cmd: str) -> tuple[str, str]:
         if not toks:
             continue
 
+        start = command_word(toks)
+        if start is None:
+            continue
+        toks = toks[start:]
+        word = toks[0]
         payload = shell_payload(toks)
         if payload is not None:
             verdict = check(payload)
@@ -422,9 +442,6 @@ def _check_text(cmd: str) -> tuple[str, str]:
                 return verdict
             continue
 
-        word = command_word(seg)
-        if not word:
-            continue
         base = _basename(word)
 
         if _runs_human_decision(toks, word):
@@ -441,7 +458,10 @@ def _check_text(cmd: str) -> tuple[str, str]:
                     "`bin/mc` cannot.")
 
         if _is_pr_create(toks):
-            base_val = _pr_base(toks)
+            bases = _pr_bases(toks)
+            if len(bases) > 1:
+                return ("pr-to-main", "The pull request must have only one base.")
+            base_val = bases[0] if bases else None
             if base_val is None:
                 return ("pr-to-main",
                         "`gh pr create` needs an explicit --base. Base your PR on "
@@ -508,6 +528,14 @@ def self_test() -> int:
         # `env A=1` and `nohup` already worked because the assignment is
         # skipped and nohup takes no operand.
         ("timeout 30 multica issue status K done", "raw-multica"),
+        ("sudo -u bash bash -c 'multica issue get K'", "raw-multica"),
+        ("python3 tools/trace_writer.py emit --actor human", "human-only"),
+        ("python3 tools/trace_writer.py emit --action=prod_op_approved", "human-only"),
+        ('gh pr create --base develop \\\n  --title "x"', ""),
+        ('gh pr create --title "-Breaking: fix" -Bdevelop', ""),
+        ('gh pr create --base develop --title "-Breaking: fix"', ""),
+        ('gh pr create --body "--base=develop"', "pr-to-main"),
+        ('gh pr create -Bdevelop --base=main', "pr-to-main"),
         ("sudo -u root multica issue create --title x", "raw-multica"),
         ("nice -n 10 multica issue get K", "raw-multica"),
         ("xargs -n1 multica issue get K", "raw-multica"),
@@ -591,7 +619,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.check is None:
         print("guard-command: need --check or --self-test", file=sys.stderr)
         return 2
-    rule, why = check(a.check)
+    try:
+        rule, why = check(a.check)
+    except (ValueError, RecursionError):
+        print("guard-command: cannot classify command safely", file=sys.stderr)
+        return 3
     if rule:
         print(f"guard-command: denied ({rule})\n\n{why}", file=sys.stderr)
         # **3** is the verdict and nothing else. Python exits 1 on an

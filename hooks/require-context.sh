@@ -9,23 +9,9 @@
 # Scope: only runs Multica started on an issue. A chat session has no issue_id
 # in the task-context marker, so Mika's conversations are untouched.
 #
-# Why there is no `onFailure: "block"` on this hook: that key is real
-# (Claude Code v2.1.295+, `command`/`http` hooks), and it is what makes a
-# *PreToolUse* timeout fail closed — `hooks/guard-mention.sh` relies on it.
-# It has **no effect on `Stop`**, so a timeout here is fail-open whatever the
-# settings say. That is deliberate: a Stop hook that blocks forever with no way
-# out is worse than a run that ends without a log entry, which is what the
-# circuit breaker below is for. Do not add the key expecting it to gate this.
+# Managed tasks require a verifiable context. Unmanaged chat stays outside the gate.
 set -euo pipefail
-
-# A Stop hook that crashes must not wedge the turn: allow and say so. The
-# PreToolUse gate is the opposite trade-off (onFailure:"block" — fail closed on
-# writes); here the cost of a false block is an agent that cannot finish.
-_on_error() {
-  echo "require-context: internal error — allowing the turn to end" >&2
-  exit 0
-}
-trap _on_error ERR
+trap 'echo "require-context: cannot verify task context" >&2; exit 2' ERR
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -47,14 +33,7 @@ trace() {
     >> "$dir/.hook-trace.log" 2>/dev/null || return 0
   return 0
 }
-CTX="$(cd "$HERE/../bin" 2>/dev/null && pwd)/ctx"
-[ -x "$CTX" ] || CTX="$HERE/../bin/ctx"
-
-# Safety valve. Blocking forever with no way out is worse than a run that ends
-# without a log entry, so after MAX_BLOCKS rejections for the same task we let
-# the turn end and say so loudly. This is a circuit breaker, not a bypass: the
-# model is told exactly what to write and simply failed to.
-MAX_BLOCKS=5
+CTX="$HERE/../bin/ctx"
 
 # Bounded read: a plain `cat` waits for EOF and would hang the Stop hook on an
 # open stdin. See the same block in guard-mention.sh.
@@ -109,19 +88,33 @@ ISSUE_ID=""
 AGENT_ID=""
 if [ -n "$MARKER" ]; then
   eval "$(python3 -I -c '
-import json, shlex, sys
+import json, os, shlex, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+if p.is_symlink() or p.parent.is_symlink():
+    raise SystemExit(2)
 try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    d = json.loads(p.read_text(encoding="utf-8"))
 except Exception:
     raise SystemExit(0)
 if d.get("managed_by") != "multica-daemon-task":
-    raise SystemExit(0)
+    raise SystemExit(2)
+for key, env in (("task_id", "MULTICA_TASK_ID"), ("agent_id", "MULTICA_AGENT_ID")):
+    if os.getenv(env) and d.get(key) and os.getenv(env) != d[key]:
+        raise SystemExit(2)
+if not isinstance(d.get("issue_id"), str) or not d["issue_id"].strip():
+    raise SystemExit(2)
 print("ISSUE_ID=" + shlex.quote(str(d.get("issue_id") or "")))
 print("AGENT_ID=" + shlex.quote(str(d.get("agent_id") or "")))
 ' "$MARKER" 2>/dev/null || true)"
 fi
 
 # Not a Multica issue run (chat, local shell, no marker). Nothing to gate.
+if [ -z "$ISSUE_ID" ] && [ -n "${MULTICA_TASK_ID:-}" ]; then
+  trace block "invalid-task-marker"
+  echo "require-context: managed task has no usable issue marker" >&2
+  exit 2
+fi
 if [ -z "$ISSUE_ID" ]; then
   trace allow "no-issue"
   exit 0
@@ -129,64 +122,27 @@ fi
 
 TASK_ID="${MULTICA_TASK_ID:-}"
 if [ -z "$TASK_ID" ]; then
-  # No task id means we cannot tell one run from another; don't wedge the turn.
-  trace allow "no-task-id"
-  exit 0
+  trace block "no-task-id"
+  echo "require-context: missing task id" >&2
+  exit 2
 fi
 
-# ── circuit breaker state ───────────────────────────────────────────────────
-CTX_DIR="${QUANT_CONTEXT_DIR:-}"
-if [ -z "$CTX_DIR" ] && [ -x "$CTX" ]; then
-  CTX_DIR="$("$CTX" dir 2>/dev/null || true)"
+# Require evidence for this task even after repeated Stop attempts.
+checker_rc=0
+if [ ! -x "$CTX" ]; then
+  checker_rc=126
+else
+  "$CTX" has-log "$ISSUE_ID" --task "$TASK_ID" >/dev/null 2>&1 || checker_rc=$?
 fi
-CTX_DIR="${CTX_DIR:-$HOME/multica-issue-context}"
-BLOCKS_DIR="$CTX_DIR/.stop-blocks"
-BLOCK_FILE="$BLOCKS_DIR/$TASK_ID"
-mkdir -p "$BLOCKS_DIR" 2>/dev/null || true
+case "$checker_rc" in
+  0) trace allow "has-log"; exit 0 ;;
+  1) ;;  # Only this result establishes the absence of a log entry.
+  *)
+    trace block "ctx-checker-failed"
+    echo "require-context: cannot verify context (checker failed), bin/ctx exit $checker_rc" >&2
+    exit 2 ;;
+esac
 
-already_blocked() {
-  [ -f "$BLOCK_FILE" ] && [ "$(cat "$BLOCK_FILE" 2>/dev/null || echo 0)" -ge "$MAX_BLOCKS" ]
-}
-
-# Returns 0 when the count advanced, 1 when it could not be recorded.
-#
-# The old form ended `printf ... > "$BLOCK_FILE" || true`, which swallowed the
-# one failure that matters: if the counter cannot be written (read-only dir,
-# full disk), `already_blocked` never trips and EVERY subsequent Stop is
-# blocked forever, with no way out -- the exact wedge the breaker exists to
-# prevent. A Stop hook's trade-off is fail-open; when we cannot count, we
-# cannot promise a way out, so the caller must allow.
-record_block() {
-  local n
-  n="$(cat "$BLOCK_FILE" 2>/dev/null || echo 0)"
-  case "$n" in (''|*[!0-9]*) n=0 ;; esac
-  n=$((n + 1))
-  printf '%s\n' "$n" > "$BLOCK_FILE" 2>/dev/null || return 1
-  return 0
-}
-
-# ── is there a log entry for this run? ──────────────────────────────────────
-if [ -x "$CTX" ] && "$CTX" has-log "$ISSUE_ID" --task "$TASK_ID" >/dev/null 2>&1; then
-  rm -f "$BLOCK_FILE" 2>/dev/null || true
-  trace allow "has-log"
-  exit 0
-fi
-
-if already_blocked; then
-  rm -f "$BLOCK_FILE" 2>/dev/null || true
-  echo "require-context: giving up after $MAX_BLOCKS attempts — run $TASK_ID ended without a ctx log entry." >&2
-  echo "The next agent will not see what this run did. Record work with:" >&2
-  echo "  bin/ctx log <issue-key> --agent ${MULTICA_AGENT_NAME:-you} --action updated --summary \"...\"" >&2
-  trace allow "circuit-breaker"
-  exit 0
-fi
-
-if ! record_block; then
-  # The counter could not advance. Blocking again would have no ceiling.
-  trace allow "counter-unwritable"
-  echo "require-context: cannot record the block count -- allowing rather than wedging." >&2
-  exit 0
-fi
 trace block "no-ctx-log"
 
 AGENT="${MULTICA_AGENT_NAME:-${AGENT_ID:-unknown}}"
@@ -196,7 +152,7 @@ This run has not left a trace. Multica started you on issue $ISSUE_ID
 
 Write one before stopping — it is what the next agent reads:
 
-  # If the context for this issue does not exist yet, `ctx log` has nowhere
+  # If the context for this issue does not exist yet, ctx log has nowhere
   # to write -- so the remedy has to include the step that creates it. A
   # command the model cannot copy and run is not a remedy.
   bin/ctx init <issue-key> --id <issue-id> --title "<title>" --agent $AGENT

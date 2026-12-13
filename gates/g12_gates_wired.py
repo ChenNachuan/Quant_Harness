@@ -57,6 +57,12 @@ def _invoked(text: str, gate_id: str, module: str) -> bool:
     for line in text.splitlines():
         if not gate_mentioned(line, gate_id, module):
             continue
+        if "gates/g*.py" in line:
+            if re.search(r'for p in [^;]*gates/g\*\.py;\s*do python3 "\$p" --workspace \.', line):
+                return True
+            # Do not count a broken glob loop just because it has a flag.
+            if re.search(r'\$(?:\{\w+\}|\w+)["\x27]?\.py', line):
+                continue
         if COMMAND_SHAPED.search(line):
             return True
         dotted = module.replace(".", "/")

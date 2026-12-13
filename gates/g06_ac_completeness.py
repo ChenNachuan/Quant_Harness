@@ -108,23 +108,32 @@ def _coverable(events: list[dict], plan_seq, pr_seq) -> list[dict]:
 
 
 def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
+    blocked_split = any(
+        (e.get("data") or {}).get("reason_code") == AC_SPLIT_REASON
+        for e in events_with(events, "blocked_set")
+    )
+
+    # G6 runs during work too. Once judgements are submitted they must
+    # agree with the declared checklist, including on direct dispatches.
+    if not blocked_split and any((e.get("data") or {}).get("field") == "ac_judgements"
+                                for e in events_with(events, "writeback")):
+        from gates.finalize import layer2_verdict
+        result = layer2_verdict(events)
+        if result and not result["passed"]:
+            return GateResult(gate=GATE_ID, passed=False, evidence=result["reason"])
     plans = events_with(events, "plan_drafted")
     if not plans:
         return GateResult(gate=GATE_ID, passed=True,
                           evidence="no plan_drafted; nothing declares an AC count")
 
-    ac_count = 0
-    plan_seq = None
-    for p in plans:
-        try:
-            ac_count = max(ac_count, int((p.get("data") or {}).get("ac_count") or 0))
-        except (TypeError, ValueError):
-            return GateResult(gate=GATE_ID, passed=False,
-                              evidence="plan_drafted.ac_count is not an integer",
-                              hint="emit ac_count as a positive integer")
-        s = _seq_of(p)
-        if s is not None and (plan_seq is None or s > plan_seq):
-            plan_seq = s
+    plan = plans[-1]
+    plan_seq = _seq_of(plan)
+    try:
+        ac_count = int((plan.get("data") or {}).get("ac_count") or 0)
+    except (TypeError, ValueError):
+        return GateResult(gate=GATE_ID, passed=False,
+                          evidence="plan_drafted.ac_count is not an integer",
+                          hint="emit ac_count as a positive integer")
     if ac_count <= 0:
         return GateResult(gate=GATE_ID, passed=True,
                           evidence="plan declares no acceptance criteria")
@@ -135,11 +144,6 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
         s = _seq_of(e)
         if s is not None and (pr_seq is None or s < pr_seq):
             pr_seq = s
-
-    blocked_split = any(
-        (e.get("data") or {}).get("reason_code") == AC_SPLIT_REASON
-        for e in events_with(events, "blocked_set")
-    )
 
     # What the delivery is judged against: the evidence the plan's criteria
     # could be built from, which never includes what came after the PR.

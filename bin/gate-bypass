@@ -29,12 +29,7 @@
 
 set -euo pipefail
 
-HERE="$(cd "$(dirname "$0")" && pwd)"
-
-if [ -f "$HERE/../quant-context.env" ]; then
-  # shellcheck disable=SC1091
-  . "$HERE/../quant-context.env"
-fi
+HERE="$(cd -P "$(dirname "$0")" && pwd)"
 
 die() { echo "gate-bypass: $*" >&2; exit 2; }
 refuse() { echo "gate-bypass: $*" >&2; exit 1; }
@@ -45,23 +40,19 @@ usage() {
   # `HERE=` and `CTX=` as if they were documentation, and one truncated its
   # own help before the usage block ended.
   awk 'NR>1 && !/^#/ {exit} NR>1 {sub(/^# ?/,""); print}' "$0"
-  exit 2
+  exit "${1:-2}"
 }
 
 # Resolved only where metadata is actually written: the trace half must work
 # without a multica login, so a person can still record an override offline
 # and the gates see it.
 find_multica() {
-  local m="${MULTICA_BIN:-}"
-  if [ -z "$m" ]; then
-    m="$(command -v multica || true)"
-  fi
-  [ -n "$m" ] || die "multica CLI not found (set MULTICA_BIN), or pass --no-metadata"
-  printf '%s\n' "$m"
+  python3 -I "$HERE/multica_path.py" "$WORKSPACE" || die "cannot resolve trusted multica CLI (or pass --no-metadata)"
 }
 
 MODE="${1:-}"
 [ -n "$MODE" ] || usage
+case "$MODE" in -h|--help) usage 0 ;; esac
 shift || true
 case "$MODE" in set|clear) ;; *) usage ;; esac
 
@@ -89,7 +80,7 @@ while [ $# -gt 0 ]; do
     --expires-at)  need_value "$@"; EXPIRES="$2"; shift 2 ;;
     --workspace)   need_value "$@"; WORKSPACE="$2"; shift 2 ;;
     --no-metadata) METADATA=0; shift ;;
-    -h|--help)     usage ;;
+    -h|--help)     usage 0 ;;
     -*)            die "unknown flag: $1" ;;
     *)             [ -z "$ISSUE" ] || die "unexpected argument: $1"; ISSUE="$1"; shift ;;
   esac
@@ -126,7 +117,7 @@ print(alias.get(want, ""), end="")
 PY
 )" || die "could not resolve the gate name against gates/"
 [ -n "$GATE_CANON" ] \
-  || refuse "--gate $GATE is not a gate this harness knows; use G1..G29, or a hard check id (H1..H7) or its route name"
+  || refuse "--gate $GATE is not a gate this harness knows; use a registered gate, hard check id or route name"
 GATE="$GATE_CANON"
 
 if [ "$MODE" = "set" ]; then
@@ -139,7 +130,7 @@ if [ "$MODE" = "set" ]; then
     || refuse "--expires-at $EXPIRES is not in the future; refusing a bypass that is already stale"
 fi
 
-TW="${QUANT_TOOLS:-$HERE/../tools}/trace_writer.py"
+TW="$HERE/../tools/trace_writer.py"
 [ -f "$TW" ] || die "trace_writer.py not found at $TW"
 
 if [ "$MODE" = "set" ]; then
@@ -159,13 +150,16 @@ print(json.dumps({"gate": sys.argv[1], "by": sys.argv[2]}, ensure_ascii=False))
   ACTION="gate_bypass_cleared"
 fi
 
+# Refuse unsafe metadata tooling before recording an operator decision.
+if [ "$METADATA" -eq 1 ]; then
+  MC="$(find_multica)"
+fi
 if ! python3 -I "$TW" emit --workspace "$WORKSPACE" --phase M-1 \
      --actor human --action "$ACTION" --data "$DATA" >/dev/null; then
   die "could not record the $ACTION trace event"
 fi
 
 if [ "$METADATA" -eq 1 ]; then
-  MC="$(find_multica)"
   # Metadata is the human-facing copy: someone opening the issue in Multica
   # must be able to see that a gate is currently overridden, without reading
   # a jsonl file. One key, and the value is **every** waiver now in force —

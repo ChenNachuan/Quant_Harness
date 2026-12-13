@@ -77,14 +77,16 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
             )
 
     dones = []
-    for e in events:
+    last_done = -1
+    for index, e in enumerate(events):
         if e.get("action") != "writeback":
             continue
         d = e.get("data") or {}
-        field = str(d.get("field") or "")
+        field = str(d.get("field") or "").strip().lower()
         value = str(d.get("value") or "").strip().lower()
         if field in DONE_FIELDS and value == DONE_VALUE:
             dones.append(e)
+            last_done = index
     for e in dones:
         who = _who(e)
         if who not in CLOSER_ACTORS:
@@ -108,10 +110,12 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
     # close-out this gate cannot police — and reporting "0 close-out(s), all
     # from the closer" for it is how a monopoly becomes decoration. Either the
     # close-out was recorded, or the run did not finish it.
-    if merges and not dones:
+    last_merge = max((i for i, e in enumerate(events) if e.get("action") == "pr_merged"),
+                     default=-1)
+    if last_merge > last_done:
         return GateResult(
             gate=GATE_ID, passed=False,
-            evidence=f"{len(merges)} merge(s) on the trace with no close-out "
+            evidence=f"{len(merges)} merge(s) on the trace with no subsequent close-out "
                      f"writeback — the close is missing its evidence",
             hint="NOT a refusal to close: the work is closed, one write is "
                  "missing. Add it and re-run -- python3 $HARNESS_ROOT/tools/trace_writer.py "
@@ -123,7 +127,7 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
                  "`$HARNESS_ROOT/bin/mc status <key> done` moves the issue record and is "
                  "not the evidence, so it does not count. "
                  "See agents/finalize/instructions.md step 5.",
-            detail={"merges": len(merges), "dones": 0, "bounce_to": "finalize"},
+            detail={"merges": len(merges), "dones": len(dones), "bounce_to": "finalize"},
         )
 
     return GateResult(

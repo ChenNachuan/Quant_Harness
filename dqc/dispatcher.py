@@ -34,6 +34,10 @@ from dqc.contract import (  # noqa: E402
     DQCIssueUpdate,
     MonitorState,
     append_issue_update,
+    check_runtime,
+    reserve_repair,
+    open_dispatch_lock,
+    pending_exemptions,
     append_jsonl_locked,
     dqc_dir,
     exemptions_pending_path,
@@ -42,7 +46,7 @@ from dqc.contract import (  # noqa: E402
     load_ever_dispatched,
 )
 from dqc.investigate import run_investigation  # noqa: E402
-from dqc.refetch import DEFAULT_TIMEOUT_SEC, execute_refetch  # noqa: E402
+from dqc.refetch import DEFAULT_TIMEOUT_SEC, execute_refetch, validate_refetch  # noqa: E402
 
 MONITOR_ESCALATION_DAYS = 3
 OVERDUE_DAYS = 3
@@ -72,6 +76,8 @@ class DispatchSummary:
 
 def send_webhook(webhook_url: str, title: str, text: str) -> tuple[bool, str]:
     """Send a generic Feishu/DingTalk-compatible JSON webhook notification."""
+    if not webhook_url.startswith("https://"):
+        return False, "webhook requires HTTPS"
     payload = {
         "msg_type": "text",
         "msgtype": "text",
@@ -94,25 +100,23 @@ def send_webhook(webhook_url: str, title: str, text: str) -> tuple[bool, str]:
                 try:
                     body = json.loads(raw_body)
                 except json.JSONDecodeError:
-                    body = None
-                if isinstance(body, dict):
-                    if body.get("errcode", 0) != 0:
-                        return False, f"dingtalk errcode={body['errcode']}: {body.get('errmsg', '')}"
-                    if body.get("code", 0) != 0:
-                        return False, f"feishu code={body['code']}: {body.get('msg', '')}"
-                    if body.get("StatusCode", 0) != 0:
-                        return False, (
-                            f"feishu StatusCode={body['StatusCode']}: "
-                            f"{body.get('StatusMessage', '')}"
-                        )
+                    return False, "invalid webhook response"
+                if not isinstance(body, dict):
+                    return False, "invalid webhook response"
+                for name in ("errcode", "code", "StatusCode"):
+                    code = body.get(name, 0)
+                    if type(code) is not int:
+                        return False, "invalid webhook status"
+                    if code:
+                        return False, f"webhook {name}={code}"
             return True, f"http {resp.status}"
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        return False, str(exc)
+    except (urllib.error.URLError, OSError, ValueError):
+        return False, "webhook request failed"
 
 
 def _parse_iso_datetime(raw: str) -> _dt.datetime | None:
     try:
-        dt = _dt.datetime.fromisoformat(raw)
+        dt = _dt.datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=_dt.timezone.utc)
         return dt
@@ -154,8 +158,7 @@ def dispatch_issues(
     lock_fh = None
     if not dry_run:
         dqc_dir(data_root).mkdir(parents=True, exist_ok=True)
-        lock_path = dqc_dir(data_root) / ".dispatch.lock"
-        lock_fh = lock_path.open("a+", encoding="utf-8")
+        lock_fh = open_dispatch_lock(data_root)
         try:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -164,6 +167,11 @@ def dispatch_issues(
 
     try:
         effective, warnings = load_effective_issues(data_root)
+        # A torn update can hide a completed repair. No write is safe until
+        # the operator has reconciled the queue.
+        if warnings and not dry_run:
+            return DispatchSummary(scanned_total=len(effective), warnings=warnings)
+        pending = pending_exemptions(data_root)
         dispatched_today = load_dispatched_today(data_root, today_str)
         dispatched_once = load_ever_dispatched(
             data_root, ("investigate", "monitor", "monitor_escalated")
@@ -194,9 +202,13 @@ def dispatch_issues(
                             f"{issue.issue_id}: skipped {action} (QUANT_PLATFORM_ROOT unset)"
                         )
                         continue
+                    if not dry_run:
+                        validate_refetch(issue, timeout)
+                        reservation = reserve_repair(data_root, issue.issue_id)
                     res = execute_refetch(
                         issue,
                         platform_root,
+                        data_root=data_root,
                         timeout=timeout,
                         dry_run=dry_run,
                         runner=runner,
@@ -224,11 +236,12 @@ def dispatch_issues(
                                 updated_at=now_iso,
                                 resolved_at=now_iso if res.final_status == "auto_resolved" else None,
                                 resolution=res.resolution,
-                                dispatched_action=action,
+                                dispatched_action="backfill" if res.fallback_used else action,
                                 dispatch_date=today_str,
                                 detail=res.to_dict(),
                             ),
                         )
+                        reservation.unlink()
                         dispatched_today.add(issue.issue_id)
 
                 elif action == "investigate":
@@ -292,16 +305,17 @@ def dispatch_issues(
                 elif action == "exempt":
                     summary.exempted += 1
                     if not dry_run:
-                        append_jsonl_locked(
-                            exemptions_pending_path(data_root),
-                            {
-                                "issue_id": issue.issue_id,
-                                "asset_type": issue.asset_type,
-                                "rule_id": issue.rule_id,
-                                "action_params": issue.action_params,
-                                "recorded_at": now_iso,
-                            },
-                        )
+                        if issue.issue_id not in pending:
+                            append_jsonl_locked(
+                                exemptions_pending_path(data_root),
+                                {
+                                    "issue_id": issue.issue_id,
+                                    "asset_type": issue.asset_type,
+                                    "rule_id": issue.rule_id,
+                                    "action_params": issue.action_params,
+                                    "recorded_at": now_iso,
+                                },
+                            )
                         append_issue_update(
                             data_root,
                             DQCIssueUpdate(
@@ -317,13 +331,18 @@ def dispatch_issues(
                         dispatched_today.add(issue.issue_id)
             except Exception as exc:
                 summary.dispatch_errors += 1
-                summary.warnings.append(f"{issue.issue_id}: dispatch failed ({exc})")
+                # Never echo arbitrary platform output or webhook URLs into cron logs.
+                detail = type(exc).__name__
+                if isinstance(exc, ValueError) and str(exc).startswith("unconfirmed repair, reconcile .repair-"):
+                    detail = str(exc)
+                summary.warnings.append(f"{issue.issue_id}: dispatch failed ({detail})")
 
         if not dry_run:
             monitor_state.save()
 
         # Re-read effective status for overdue scan after today's updates
-        post_effective, _ = load_effective_issues(data_root)
+        post_effective, post_warnings = load_effective_issues(data_root)
+        summary.warnings.extend(w for w in post_warnings if w not in warnings)
         overdue = find_overdue_issues(post_effective, now_dt, OVERDUE_DAYS)
         summary.overdue_count = len(overdue)
         summary.overdue_issue_ids = [i.issue_id for i in overdue]
@@ -438,13 +457,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     platform_root = Path(args.platform_root) if args.platform_root else None
-    summary = dispatch_issues(
-        Path(args.data_root),
-        platform_root,
-        dry_run=args.dry_run,
-        webhook_url=args.webhook_url or None,
-        timeout=args.timeout,
-    )
+    try:
+        if not args.dry_run:
+            check_runtime(Path(args.data_root), platform_root)
+        summary = dispatch_issues(
+            Path(args.data_root), platform_root, dry_run=args.dry_run,
+            webhook_url=args.webhook_url or None, timeout=args.timeout,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"dqc-dispatch: {exc}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(summary.to_dict(), ensure_ascii=False, indent=2))
     else:
@@ -456,7 +478,11 @@ def main(argv: list[str] | None = None) -> int:
             f"overdue={summary.overdue_count} skipped_same_day={summary.skipped_same_day} "
             f"errors={summary.dispatch_errors}"
         )
-    return 1 if (summary.refetch_failed > 0 or summary.dispatch_errors > 0) else 0
+        for warning in summary.warnings:
+            print(f"dqc-dispatch: warning: {warning}", file=sys.stderr)
+    if summary.refetch_failed or summary.dispatch_errors:
+        return 1
+    return 2 if summary.warnings else 0
 
 
 if __name__ == "__main__":

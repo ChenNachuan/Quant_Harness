@@ -36,6 +36,9 @@ exit 0 ok · exit 1 check found problems · exit 2 refused or bad input
 from __future__ import annotations
 
 import argparse
+import fcntl
+import subprocess
+from contextlib import contextmanager
 import datetime
 import json
 import os
@@ -203,7 +206,7 @@ def classify_command(cmd: str) -> str | None:
     return None
 
 
-class TraceError(Exception):
+class TraceError(ValueError):
     """A refusal. Always exit 2 — a gate must not silently accept bad input."""
 
 
@@ -225,6 +228,9 @@ def trace_path(workspace: str | Path, issue_key: str | None = None) -> Path:
     ws = Path(workspace).expanduser().resolve()
     if not ws.is_dir():
         raise TraceError(f"workspace is not a directory: {ws}")
+    task = ws / ".multica" / "task"
+    if any(p.is_symlink() for p in (ws / ".multica", task, task / "execution_traces")):
+        raise TraceError("unsafe trace directory")
     if issue_key is not None:
         return ws / ".multica" / "task" / "execution_traces" / f"{_safe_key(issue_key)}.jsonl"
     return ws / ".multica" / "task" / "execution_trace.jsonl"
@@ -243,12 +249,65 @@ def _lines(path: Path):
     per line, replacing what cannot be decoded, and let the JSON parse — which
     will reject the replacement characters — be the thing that skips it.
     """
+    if path.is_symlink():
+        raise TraceError("unsafe trace file")
     if not path.is_file():
         return
     data = path.read_bytes()
     for lineno, raw in enumerate(data.splitlines(), 1):
         text = raw.decode("utf-8", errors="replace")
         yield lineno, text, ("\ufffd" in text)
+
+
+def managed_runtime():
+    # The installed path is a policy signal independent of the caller's shell.
+    return (".quant-releases" in Path(__file__).resolve().parts
+            or bool(os.environ.get("MULTICA_TASK_ID") or os.environ.get("MULTICA_AGENT_ID")))
+
+
+def requires_authorization(event):
+    action = event.get("action")
+    if action in HUMAN_ONLY_ACTIONS:
+        return True
+    if event.get("actor") != HUMAN_ACTOR:
+        return False
+    # Extended roster names use the legacy human bucket for comment routing.
+    # Only these non-decision records may carry proxy attribution.
+    data = event.get("data")
+    if isinstance(data, dict) and data.get("posted_by"):
+        if action == "handoff_enqueued" and data.get("comment"):
+            return False
+        if action == "writeback" and data.get("field") in ("comment", "pr_url", "comment_gate_override"):
+            return False
+    return True
+
+
+def authorize_decision(event, workspace, mode):
+    """A trusted local broker must authenticate a decision and check its scope.
+
+    The standalone checkout remains usable for offline operator workflows.
+    The daemon release never accepts standalone authority records on faith.
+    The broker records the exact event at issue time and verifies its continued
+    validity (including revocation) on reads. No shell or user-selected executable.
+    """
+    if not managed_runtime():
+        return
+    verifier = Path("/etc/quant-harness/authorize")
+    try:
+        for path in (verifier.parent, verifier):
+            info = path.lstat()
+            if info.st_uid != 0 or info.st_mode & 0o022 or path.is_symlink():
+                raise TraceError("unsafe authorization broker permissions")
+        if not verifier.is_file():
+            raise TraceError("missing authorization broker")
+        request = {"workspace": str(Path(workspace).resolve()), "event": event}
+        result = subprocess.run([str(verifier), mode], input=json.dumps(request),
+                                text=True, timeout=10, capture_output=True,
+                                cwd="/", env={"PATH": "/usr/bin:/bin"})
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise TraceError("trusted authorization broker unavailable") from exc
+    if result.returncode or result.stdout.strip() != "approved":
+        raise TraceError("human decision not authenticated")
 
 
 def read_trace(path: Path) -> list[dict]:
@@ -268,6 +327,16 @@ def read_trace(path: Path) -> list[dict]:
         except json.JSONDecodeError:
             continue
         if isinstance(ev, dict):
+            if requires_authorization(ev) and managed_runtime():
+                real = path.resolve()
+                if real.parts[-3:] == (".multica", "task", "execution_trace.jsonl"):
+                    root = real.parents[2]
+                elif (real.parts[-4:-1] == (".multica", "task", "execution_traces")
+                      and ev.get("action") not in HUMAN_ONLY_ACTIONS):
+                    root = real.parents[3]
+                else:
+                    raise TraceError("authority event outside workspace trace")
+                authorize_decision(ev, root, "verify")
             events.append(ev)
     events.sort(key=lambda e: e.get("seq", 0) if isinstance(e.get("seq"), int) else 0)
     return events
@@ -513,6 +582,22 @@ def _derive_issue_key(data: dict, workspace=None) -> str | None:
     return _canonical_key(raw, workspace) if raw else None
 
 
+@contextmanager
+def workspace_lock(workspace):
+    ws = Path(workspace).expanduser().resolve()
+    task = ws / ".multica" / "task"
+    for folder in (ws / ".multica", task, task / "execution_traces"):
+        if folder.is_symlink():
+            raise TraceError("unsafe trace directory")
+    task.mkdir(parents=True, exist_ok=True)
+    fd = os.open(task / ".trace.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def emit_event(workspace: str | Path, phase: str, actor: str, action: str,
                data: dict, issue_key: str | None = None) -> dict:
     # Routing: an event lands in the file of the issue it names. `--issue` says
@@ -543,16 +628,27 @@ def emit_event(workspace: str | Path, phase: str, actor: str, action: str,
         # Canonicalize: UUID emit must write to the identifier-named file, not
         # orphan itself as <uuid>.jsonl.
         issue_key = _canonical_key(issue_key, workspace)
+        named = data.get("issue_key") or data.get("issue_id")
+        if named and _canonical_key(str(named), workspace) != issue_key:
+            raise TraceError("explicit issue disagrees with event identity")
     # The resolved key is recorded on the event. A key that lives only in the
     # environment or in a caller's argument is one the next reader cannot see.
     if action not in HUMAN_ONLY_ACTIONS and issue_key \
             and not (data.get("issue_key") or data.get("issue_id")):
         data = dict(data)
         data["issue_key"] = issue_key
+    if data.get("issue_key") and data.get("issue_id") and (
+            _canonical_key(data["issue_key"], workspace) != _canonical_key(data["issue_id"], workspace)):
+        raise TraceError("conflicting issue identities in event")
     path = trace_path(workspace, issue_key)
     _validate_event(phase, actor, action, data)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
+    with workspace_lock(workspace):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return _append_event(path, workspace, phase, actor, action, data)
+
+
+def _append_event(path, workspace, phase, actor, action, data):
     seq = _next_seq(workspace)
     event = {
         "ts": _now_iso(),
@@ -562,10 +658,12 @@ def emit_event(workspace: str | Path, phase: str, actor: str, action: str,
         "action": action,
         "data": data,
     }
+    if requires_authorization(event):
+        authorize_decision(event, workspace, "issue")
     line = json.dumps(event, ensure_ascii=False, sort_keys=True)
 
     # 'a' only. There is deliberately no code path that truncates or rewrites.
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     try:
         payload = (line + "\n").encode("utf-8")
         # write(2) may return short on a signal or ENOSPC/NFS. A short write
@@ -782,6 +880,8 @@ def cmd_code_compile(a: argparse.Namespace) -> int:
 
 def cmd_writeback(a: argparse.Namespace) -> int:
     data = {"field": a.field, "value": a.value, "target": a.target, "issue_id": a.issue_id}
+    if a.posted_by:
+        data["posted_by"] = a.posted_by
     ev = emit_event(a.workspace, a.phase, a.actor, "writeback", data,
                     issue_key=a.issue)
     print(json.dumps(ev, ensure_ascii=False, sort_keys=True))
@@ -878,6 +978,11 @@ def _issue_key_of_event(ev: dict) -> str | None:
 
 
 def cmd_migrate(a: argparse.Namespace) -> int:
+    with workspace_lock(a.workspace):
+        return _migrate_locked(a)
+
+
+def _migrate_locked(a: argparse.Namespace) -> int:
     """Split the shared execution_trace.jsonl into per-issue files.
 
     Events are partitioned by window boundaries (task_started.issue_key) and
@@ -911,6 +1016,10 @@ def cmd_migrate(a: argparse.Namespace) -> int:
     in_window: str | None = None
 
     for ev in events:
+        # Workspace authority stays in the shared trace. Scoped readers
+        # already merge it, and the broker verifies the original record.
+        if ev.get("action") in HUMAN_ONLY_ACTIONS:
+            continue
         d = ev.get("data") or {}
         key = _issue_key_of_event(ev)
 
@@ -1058,6 +1167,7 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--field", required=True)
     w.add_argument("--value", required=True)
     w.add_argument("--target", default="multica")
+    w.add_argument("--posted-by", help="original roster name for proxy comments")
     w.add_argument("--issue-id", required=True, dest="issue_id")
     w.set_defaults(func=cmd_writeback)
 

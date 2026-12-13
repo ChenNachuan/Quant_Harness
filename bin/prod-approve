@@ -31,12 +31,7 @@
 
 set -euo pipefail
 
-HERE="$(cd "$(dirname "$0")" && pwd)"
-
-if [ -f "$HERE/../quant-context.env" ]; then
-  # shellcheck disable=SC1091
-  . "$HERE/../quant-context.env"
-fi
+HERE="$(cd -P "$(dirname "$0")" && pwd)"
 
 die() { echo "prod-approve: $*" >&2; exit 2; }
 refuse() { echo "prod-approve: $*" >&2; exit 1; }
@@ -47,7 +42,7 @@ usage() {
   # `HERE=` and `CTX=` as if they were documentation, and one truncated its
   # own help before the usage block ended.
   awk 'NR>1 && !/^#/ {exit} NR>1 {sub(/^# ?/,""); print}' "$0"
-  exit 2
+  exit "${1:-2}"
 }
 
 PROD_OPS="backfill prod_ddl prod_merge recalc live_config prod_data_write"
@@ -61,16 +56,12 @@ op_ok() {
 }
 
 find_multica() {
-  local m="${MULTICA_BIN:-}"
-  if [ -z "$m" ]; then
-    m="$(command -v multica || true)"
-  fi
-  [ -n "$m" ] || die "multica CLI not found (set MULTICA_BIN), or pass --no-metadata"
-  printf '%s\n' "$m"
+  python3 -I "$HERE/multica_path.py" "$WORKSPACE" || die "cannot resolve trusted multica CLI (or pass --no-metadata)"
 }
 
 MODE="${1:-}"
 [ -n "$MODE" ] || usage
+case "$MODE" in -h|--help) usage 0 ;; esac
 shift || true
 
 if [ "$MODE" = "ops" ]; then
@@ -105,7 +96,7 @@ while [ $# -gt 0 ]; do
     --workspace)   need_value "$@"; WORKSPACE="$2"; shift 2 ;;
     --before-seq)  need_value "$@"; BEFORE_SEQ="$2"; shift 2 ;;
     --no-metadata) METADATA=0; shift ;;
-    -h|--help)     usage ;;
+    -h|--help)     usage 0 ;;
     -*)            die "unknown flag: $1" ;;
     *)
       # `check <op>` takes the operation bare; `grant <issue>` takes the issue.
@@ -128,7 +119,7 @@ fi
 op_ok "$OPERATION" \
   || die "unknown operation: $OPERATION (closed set: $PROD_OPS)"
 
-TW="${QUANT_TOOLS:-$HERE/../tools}/trace_writer.py"
+TW="$HERE/../tools/trace_writer.py"
 [ -f "$TW" ] || die "trace_writer.py not found at $TW"
 
 if [ "$MODE" = "check" ]; then
@@ -203,13 +194,16 @@ print(json.dumps({
 }, ensure_ascii=False))
 ' "$OPERATION" "$BY" "$REASON" "$TICKET" "$EXPIRES")"
 
+# Refuse unsafe metadata tooling before recording an operator decision.
+if [ "$METADATA" -eq 1 ]; then
+  MC="$(find_multica)"
+fi
 if ! python3 -I "$TW" emit --workspace "$WORKSPACE" --phase M-1 \
      --actor human --action prod_op_approved --data "$DATA" >/dev/null; then
   die "could not record the prod_op_approved trace event"
 fi
 
 if [ "$METADATA" -eq 1 ]; then
-  MC="$(find_multica)"
   # `archery_approvals` is the key the issue record already uses for this
   # class of sign-off, so keep one name rather than inventing a second. The
   # *value* carries every approval now in force, not just this one: metadata

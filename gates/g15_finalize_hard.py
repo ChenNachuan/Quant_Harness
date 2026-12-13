@@ -93,7 +93,7 @@ def self_test() -> list[Case]:
 
     pr = e("pr_created", phase="P6", url="https://github.com/o/r/pull/1",
            target_branch="develop", source_branch="f", sha="abc")
-    merged = e("pr_merged", actor="orchestrator", phase="P7",
+    merged = e("pr_merged", actor="finalize", phase="P7",
                url="https://github.com/o/r/pull/1", merge_commit_sha="dead")
     rev = e("review_verdict", actor="review", phase="P4", verdict="approved",
             reviewer="review", findings_count=0, must_fix_count=0)
@@ -127,39 +127,41 @@ def self_test() -> list[Case]:
                     "suggestions": r.suggestions},
         )
 
-    clean = [code, test, rev, ocr_rev, round_ok, pr, merged, wb]
+    done = e("writeback", actor="finalize", phase="P7", field="status_done",
+             value="done", target="multica", issue_id="Q1")
+    clean = [code, test, rev, ocr_rev, round_ok, pr, merged, wb, done]
     return [
         Case("all-pass", clean, True),
         Case("H1-pr-target-main",
              [code, test, rev, ocr_rev, round_ok,
               e("pr_created", phase="P6", url="https://github.com/o/r/pull/1",
                 target_branch="main", source_branch="f", sha="abc"),
-              merged, wb], False),
-        Case("H2-no-review", [code, test, round_ok, pr, merged, wb], False),
-        Case("H2-one-source-only", [code, test, rev, round_ok, pr, merged, wb], False),
+              merged, wb, done], False),
+        Case("H2-no-review", [code, test, round_ok, pr, merged, wb, done], False),
+        Case("H2-one-source-only", [code, test, rev, round_ok, pr, merged, wb, done], False),
         # A superseded grade is history. The latest verdict per reviewer is
         # the standing one — `needs_changes` then `approved` is a pass.
         Case("H2-stale-verdict-superseded",
              [code, test,
               e("review_verdict", actor="review", phase="P4", verdict="needs_changes",
                 reviewer="review", findings_count=1, must_fix_count=1),
-              rev, ocr_rev, round_ok, pr, merged, wb], True),
+              rev, ocr_rev, round_ok, pr, merged, wb, done], True),
         # The reverse order is not a pass: the standing grade is the later one.
         Case("H2-later-verdict-needs-changes",
              [code, test, rev,
               e("review_verdict", actor="review", phase="P5", verdict="needs_changes",
                 reviewer="review", findings_count=1, must_fix_count=1),
-              ocr_rev, round_ok, pr, merged, wb], False),
+              ocr_rev, round_ok, pr, merged, wb, done], False),
         Case("H3-no-writeback", [code, test, rev, ocr_rev, round_ok, pr, merged], False),
         Case("H4-open-block", clean + [block], False),
         Case("H5-too-many-rounds",
-             [code, test, rev, ocr_rev] + five_rounds + [pr, merged, wb], False),
+             [code, test, rev, ocr_rev] + five_rounds + [pr, merged, wb, done], False),
         # Routing has to reach the sentence a human reads. It used to stop at
         # `detail`, so H5 reported "4 rounds exceeds 3" and never said the cap
         # is a decision for the orchestrator rather than another attempt.
         Case("routing-reaches-the-hint", [], True,
              check_fn=lambda _ev, _ws: _routing_renders(
-                 [code, test, rev, ocr_rev] + five_rounds + [pr, merged, wb])),
+                 [code, test, rev, ocr_rev] + five_rounds + [pr, merged, wb, done])),
     ]
 
 

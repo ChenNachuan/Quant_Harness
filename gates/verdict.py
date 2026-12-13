@@ -27,6 +27,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -70,7 +71,7 @@ def required_actions(task_type: str, events: list[dict]) -> tuple[str, ...]:
 
 # Gates whose disagreement vetoes a pass. The rest inform the report but do not
 # decide — otherwise a run cannot finish anything at all.
-VETO_GATES = ("G1", "G2", "G6", "G7", "G14")
+VETO_GATES = ("G1", "G2", "G6", "G7", "G14") + _lib.CONTROL_GATES
 
 
 # One implementation of the inference, over in G1. Two copies of the same rule
@@ -113,6 +114,18 @@ def compute(events: list[dict], workspace=None, issue_key=None, repo_root=None) 
               if gid in VETO_GATES and g.get("effective") == "fail"]
 
     reasons: list[str] = []
+    if task_type == "development":
+        from gates.finalize import latest_test_passed, layer2_verdict
+        if not latest_test_passed(events):
+            reasons.append("latest revision lacks a passing test")
+        if any((e.get("data") or {}).get("field") == "ac_checklist"
+               for e in _lib.events_with(events, "writeback")):
+            ac = layer2_verdict(events)
+            if ac and not ac["passed"] and not any(g["gate"] == "G6" for g in vetoed):
+                reasons.append("AC coverage: " + ac["reason"])
+    absent = sorted(set(VETO_GATES) - set(by_id))
+    if absent:
+        reasons.append("mandatory gates unavailable: " + ", ".join(absent))
     if missing:
         reasons.append("missing required actions: " + ", ".join(missing))
     for g in vetoed:
@@ -162,14 +175,25 @@ def main(argv: list[str] | None = None) -> int:
         print("verdict: need --workspace or --trace", file=sys.stderr)
         return 2
 
-    events, issue_key = _lib.read_events_for_cli(a.workspace, a.trace, a.issue)
+    try:
+        events, issue_key = _lib.read_events_for_cli(a.workspace, a.trace, a.issue)
+    except (ValueError, OSError) as exc:
+        p.error(str(exc))
     result = compute(events, a.workspace, issue_key=issue_key, repo_root=a.repo_root)
 
     if a.out:
         out = Path(a.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n",
-                       encoding="utf-8")
+        if out.is_symlink() or out.parent.is_symlink():
+            p.error("unsafe verdict output path")
+        fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=".verdict-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(result, stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+            os.replace(tmp, out)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
 
     if a.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))

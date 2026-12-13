@@ -330,6 +330,11 @@ def dim_commands_exist() -> list[Finding]:
     out: list[Finding] = []
     for f in agent_prose():
         text = f.read_text(encoding="utf-8", errors="replace")
+        for line_no, line in enumerate(text.splitlines(), 1):
+            if "for " in line and "gates/g*.py" in line and re.search(
+                    r'\$(?:\{\w+\}|\w+)["\x27]?\.py', line):
+                out.append(Finding("commands-exist", f"{f.relative_to(ROOT)}:{line_no}",
+                                   "gate loop appends .py to an existing filename"))
         for m in re.finditer(r"\bbin/([A-Za-z0-9._-]+)", text):
             name = m.group(1)
             path = ROOT / "bin" / name

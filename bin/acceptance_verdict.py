@@ -55,7 +55,9 @@ def validate_item(raw: dict) -> dict:
     if not isinstance(raw, dict):
         raise VerdictError(f"item is {type(raw).__name__}, not an object: {raw!r}")
 
-    ac_id = str(raw.get("ac_id") or "").strip()
+    if any(not isinstance(raw.get(k), str) for k in ("ac_id", "verdict", "reason", "evidence_ref")):
+        raise VerdictError("ac_id, verdict, reason and evidence_ref must be strings")
+    ac_id = raw["ac_id"].strip()
     if not ac_id:
         raise VerdictError(f"item missing ac_id: {raw!r}")
 
@@ -114,7 +116,7 @@ def emit_writeback(workspace: str, issue_id: str, items: list[dict],
         print(f"acceptance-verdict: trace_writer not found at {tw}", file=sys.stderr)
         return 2
 
-    ws_env = os.environ.get("QUANT_WORKSPACE") or workspace or "."
+    ws_env = workspace or os.environ.get("QUANT_WORKSPACE") or "."
     value = json.dumps(items, ensure_ascii=False)
     try:
         result = subprocess.run(
@@ -143,11 +145,11 @@ def main(argv: list[str] | None = None) -> int:
         prog="acceptance-verdict",
         description="Validate per-AC judgements and emit the writeback record.",
     )
-    p.add_argument("--workspace", default=".", help="task working directory")
+    p.add_argument("--workspace", default=os.environ.get("QUANT_WORKSPACE") or ".", help="task working directory")
     p.add_argument("--issue-id", required=True, help="issue key or UUID")
     p.add_argument("--items", help="JSON array of judgement items")
     p.add_argument("--items-file", help="file containing the JSON array")
-    p.add_argument("--actor", default="test",
+    p.add_argument("--actor", default="test", choices=("test",),
                    help="trace actor (default: test — the seat that judges ACs)")
     p.add_argument("--phase", default="P3", help="trace phase (default: P3)")
     ns = p.parse_args(argv)

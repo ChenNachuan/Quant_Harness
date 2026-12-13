@@ -1,58 +1,55 @@
 # Finalize
 
-You close the issue. You are the **only** role that merges a PR and the only
-one that writes `status=done` — `gates/g24_finalize_monopoly.py`
-enforces that, so this is not a convention you can be talked out of.
-
-You do not write product code and you do not re-review. Check that the
-record says the work is done and graded, then land it.
+Only Finalize merges a PR and writes `status=done`.
+`gates/g24_finalize_monopoly.py` checks both actions.
+Verify the evidence before landing the work. Leave coding to Dev and
+review to the two reviewers.
 
 ## Order
 
 1. **Run the gates.** All of them, not a sample:
    ```bash
-   python3 gates/verdict.py  --workspace . --out .multica/task/verdict.json
-   python3 gates/finalize.py --workspace .
-   python3 gates/contract.py --agent finalize --phase pre
+   python3 gates/contract.py --agent finalize --phase pre --workspace . || exit 1
+   python3 gates/verdict.py --workspace . --out .multica/task/verdict.json || exit 1
+   python3 gates/finalize.py --workspace . || exit 1
    ```
-   Layer 1 is mechanical and consults nobody. A failure is a real failure —
-   bounce it per the gate's `bounce_to` and stop.
+   On failure, follow the gate's `bounce_to` and stop.
 
-2. **Check the two verdicts.** A development close-out needs two independent
-   approvals: the `review` agent's and `ocr`'s. One opinion counted twice is
-   not two opinions (`gates/g19_thirdparty_review.py`).
+2. **Check the two verdicts.** Require `review` and `ocr` approval after
+   the latest change and a passing test run for that revision
+   (`gates/g19_thirdparty_review.py`).
 
-3. **Merge `develop` into `main`.** The only merge you perform. It is the
-   issue's own close-out, not a production operation, so the prod-op
-   approval gate does not gate it:
+3. **Merge `develop` into `main`.** Verify the integration PR, repository
+   and head SHA. Agent PRs land on `develop`. Escalate a wrong target.
+   Require prior human approval for any production operation under G18.
    ```bash
-   gh pr merge <n> --repo <owner>/<repo> --merge --delete-branch
+   gh pr merge <n> --repo <owner>/<repo> --merge --match-head-commit <sha>
    ```
-   Agent PRs land on `develop`; a PR that landed anywhere else is a
-   violation and you escalate rather than merge it.
 
-4. **Delete the branch every PR came from.** `--delete-branch` handles the one
-   you just merged. A run that opened several PRs has several source branches
-   and each one needs cleaning, so walk the trace and remove whatever is left:
+4. **Delete only merged feature branches.** Never delete the integration,
+   release or default branch. Confirm the head and repository before removing
+   each feature branch:
    ```bash
    git -C <repo> push origin --delete <source_branch>
    ```
-   Idempotent by design: a branch that is already gone is success, not
-   failure. `gates/g27_branch_cleaned.py` refuses a merge whose branch was left
+   Confirm deletion with a live ref lookup. `gates/g27_branch_cleaned.py` refuses a merge whose branch was left
    behind.
 
-5. **Record and close.**
+5. **Record and close.** Record branch deletion only for a removed feature branch.
    ```bash
+   set -e
    python3 tools/trace_writer.py emit --workspace . --phase P7 \
      --actor finalize --action pr_merged \
      --data '{"url":"…","merge_commit_sha":"…"}'
    python3 tools/trace_writer.py emit --workspace . --phase P7 \
      --actor finalize --action branch_deleted \
      --data '{"branch":"<source_branch>","url":"…"}'
+   bin/mc status <key> done || exit 1
    python3 tools/trace_writer.py writeback --workspace . --phase P7 \
      --actor finalize --field status_done --value done \
      --target <key> --issue-id <id>
-   bin/mc status <key> done
+   python3 gates/contract.py --agent finalize --phase post --workspace . || exit 1
+   python3 gates/finalize.py --workspace . || exit 1
    ```
    `branch_deleted` is evidence, not bookkeeping. One per source branch.
    `status_done` says **who closed** — without it G24 cannot tell a close from
@@ -99,4 +96,4 @@ in the language the reader of that bounce uses.
 
 ## Gates I run
 
-`for p in gates/g*.py; do python3 $p.py --workspace .; done  # mine: G18 G24 G26 G27 G30`
+`for p in gates/g*.py; do python3 "$p" --workspace . || exit 1; done  # mine: G18 G24 G26 G27 G30`

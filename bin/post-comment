@@ -30,12 +30,15 @@
 #                triggers, mentions included. Use it for records and for the
 #                squad protocol's no_action fallback.
 #
+# Exit 0 on success, 2 on refusal or posting failure, 3 if already posted
+# with incomplete acknowledgement or bookkeeping. Do not retry a post on 3.
+#
 # The body goes to multica over stdin (--content-stdin) so a content file
 # outside the working directory is fine: multica's cwd restriction applies to
 # --content-file, not to a pipe.
 set -euo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CTX="$HERE/ctx"
 MENTION="$HERE/mention"
 
@@ -44,9 +47,18 @@ MENTION="$HERE/mention"
 # every writeback into the cwd's .multica/task/ and the audit read a different file.
 WORKSPACE="${QUANT_WORKSPACE:-${MULTICA_WORKSPACE:-.}}"
 
+# Treat generated configuration as data. Never source shell from a workspace.
 if [ -f "$HERE/../quant-context.env" ]; then
-  # shellcheck disable=SC1091
-  . "$HERE/../quant-context.env"
+  MULTICA_BIN="$(python3 -I -c '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+if p.is_symlink() or p.stat().st_mode & 0o022:
+    sys.exit("unsafe harness configuration")
+for line in p.read_text().splitlines():
+    if line.startswith("MULTICA_BIN="):
+        print(line.partition("=")[2].strip(chr(39)))
+        break
+' "$HERE/../quant-context.env")"
 fi
 
 die() { echo "post-comment: $*" >&2; exit 2; }
@@ -318,7 +330,7 @@ fi
 # running in parallel. A delegation is one task, one agent.
 TARGETS=""
 if [ "$NOTE" -eq 0 ]; then
-  TARGETS="$("$MENTION" targets "$TMPDIR_BODY" 2>/dev/null || true)"
+  TARGETS="$("$MENTION" targets "$TMPDIR_BODY")" || die "cannot determine mention targets"
   NT=$(printf '%s\n' "$TARGETS" | grep -c . || true)
   if [ "$NT" -gt 1 ]; then
     {
@@ -412,7 +424,9 @@ try:
     d = json.load(sys.stdin)
 except Exception:
     print(""); raise SystemExit(0)
-print(d.get("id") or "")
+value = d.get("id") if isinstance(d, dict) else None
+if isinstance(value, str) and value.strip():
+    print(value.strip())
 ' || true)"
 
 # Mention delivery is an admission decision, not a given: a target without
@@ -433,25 +447,14 @@ for r in rows:
     code = r.get("reason_code") or "ok"
     print("  mention {}: {}".format(r.get("target_id", "?"), code))
 ' 2>/dev/null || true)"
-# "fired" means: the response carries outcomes and at least one is not a
-# recorded drop. When the response carries no `trigger_outcomes` at all there
-# is nothing to contradict the body, so the body is the evidence.
-FIRED="$(printf '%s' "$RESP" | python3 -I -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    print("yes"); raise SystemExit(0)
-rows = d.get("trigger_outcomes")
-if rows is None:
-    print("yes"); raise SystemExit(0)
-for r in rows:
-    # An absent reason_code is the same fact as "ok" -- this is the shape the
-    # printer above already reads. Anything else is a recorded drop.
-    if (r.get("reason_code") or "ok") == "ok":
-        print("yes"); raise SystemExit(0)
-print("no")
-' 2>/dev/null || echo yes)"
+# The server accepted the post. From here on a failure means partial
+# success (3). Reposting to repair local bookkeeping duplicates comments.
+POST_RC=0
+degraded() {
+  echo "post-comment: posted but $*" >&2
+  POST_RC=3
+}
+trap 'degraded "unexpected bookkeeping failure"; exit 3' ERR
 
 if [ "$NOTE" -eq 1 ]; then
   echo "posted note ${COMMENT_ID:-<id unavailable>} (triggers nobody)"
@@ -462,89 +465,9 @@ if [ -n "$OUTCOMES" ]; then
   printf '%s\n' "$OUTCOMES"
 fi
 
-# ── dual-write: a delivered comment is a writeback ───────────────────────────
-# Reaching the issue IS the writeback. Emitting the trace event from this same
-# path means a comment cannot land without leaving the evidence G3/H3 read —
-# one action, not two steps someone can forget in between.
-#
-# *Delivered* is the operative word. G20 accepts a delivery writeback as proof
-# that a dispatch woke its target, so one that is recorded for every post —
-# a `--note` that by definition triggers nobody, a body with no mention at all
-# — proved delivery of a handoff that reached no one.
-#
-# Both halves of the evidence, not either/or. The comment id is the exact link
-# G20 matches a handoff against; the PR url is what reached the issue record
-# when the body delivers one. Writing only one of them left the other check
-# reading a handoff as undelivered — evidence has to be complete rather than
-# the match being loosened to fit a half.
-# Non-fatal: a writeback that fails must never undo a comment that posted.
-TW="$HERE/../tools/trace_writer.py"
-# A note wakes nobody. A body that mentions nobody and links no PR delivered
-# nothing. Neither is a delivery writeback.
-DELIVERS=0
-if [ "$NOTE" -eq 0 ]; then
-  if [ -n "${NT:-0}" ] && [ "${NT:-0}" -gt 0 ] && [ "${FIRED:-yes}" = "yes" ]; then
-    DELIVERS=1
-  fi
-fi
-if [ -f "$TW" ] && [ "$DELIVERS" -eq 1 ]; then
-  ACTOR="$(printf '%s' "$AGENT" | tr '[:upper:]' '[:lower:]')"
-  case "$ACTOR" in
-    orchestrator|plan|dev|dev-debug|test|review|finalize|ocr) ;;
-    *) ACTOR="human" ;;
-  esac
-  # Every distinct PR link, not just the first. `head -1` picked whichever the
-  # author happened to write first -- and "which one is first" is a writing
-  # habit, not a statement about which PR this comment is for. A comment that
-  # mentions the old PR and then the new one wrote back the old URL, and
-  # G3/H3's containment check never saw the PR that was actually created.
-  # Write them all and let the consumer match.
-  WB_VALUE="${COMMENT_ID:-}"
-  if [ -n "$WB_VALUE" ]; then
-    python3 -I "$TW" writeback \
-      --workspace "$WORKSPACE" --actor "$ACTOR" \
-      --field "comment" --value "$WB_VALUE" \
-      --issue-id "${ISSUE_KEY:-$ISSUE}" \
-      >/dev/null 2>&1 || true
-  fi
-  # `|| true` on the grep: under `set -euo pipefail` a body with NO pr link
-  # made grep exit 1 and aborted the whole script -- so a plain delegation
-  # comment stopped reaching the handoff emit below. "No PR in this comment"
-  # is an ordinary case, not a failure.
-  printf '%s' "$BODY" \
-    | { grep -oE 'https://github\.com/[^[:space:])]+/pull/[0-9]+' || true; } \
-    | sort -u \
-    | while IFS= read -r PR_URL; do
-        [ -n "$PR_URL" ] || continue
-        python3 -I "$TW" writeback \
-          --workspace "$WORKSPACE" --actor "$ACTOR" \
-          --field "pr_url" --value "$PR_URL" \
-          --issue-id "${ISSUE_KEY:-$ISSUE}" \
-          >/dev/null 2>&1 || true
-      done
-  PR_URL="$(printf '%s' "$BODY" | grep -oE 'https://github\.com/[^[:space:])]+/pull/[0-9]+' | head -1 || true)"
-
-  # A --force override of the length or structure gate is a decision, and
-  # decisions leave a record. Silent overrides are how a gate becomes
-  # decoration.
-  #
-  # Keyed on FORCE alone. It used to sit inside `if comment_id or pr_url`, so
-  # a forced comment that happened to fetch no comment id and name no PR
-  # recorded nothing -- exactly the run whose override most needed to leave a
-  # mark. The audit record covers the decision itself, independent of whether
-  # the comment landed cleanly.
-  if [ "$FORCE" -eq 1 ] && [ "$NOTE" -eq 0 ]; then
-    python3 -I "$TW" writeback \
-      --workspace "$WORKSPACE" --actor "$ACTOR" \
-      --field "comment_gate_override" \
-      --value "${OVERRIDDEN:-${ROLE:-dev}:${SIZE:-0}B}" \
-      --issue-id "${ISSUE_KEY:-$ISSUE}" \
-      >/dev/null 2>&1 || true
-  fi
-fi
-
 # ── gate 4: leave a trace the Stop hook can check ───────────────────────────
-if [ "$LOG" -eq 1 ]; then
+record_context() {
+  local KEY="" ID="" TITLE=""
   if [ -z "$ISSUE_KEY" ]; then
     RECORD="$("$MULTICA" issue get "$ISSUE" --output json 2>/dev/null || true)"
     eval "$(printf '%s' "$RECORD" | python3 -I -c '
@@ -562,57 +485,98 @@ for k, v in (("KEY", ident),
     if [ -n "${KEY:-}" ]; then
       ISSUE_KEY="$KEY"
       "$CTX" init "$ISSUE_KEY" --id "${ID:-$ISSUE}" --title "${TITLE:-}" --agent "$AGENT" >/dev/null \
-        || die "could not create context for $ISSUE_KEY"
+        || return 1
     else
-      die "no context for $ISSUE and issue get returned no key; run: ctx init <key> --id <issue-id> --title ... "
+      echo "post-comment: no context or issue key for $ISSUE" >&2
+      return 1
     fi
   fi
 
-  [ -n "$SUMMARY" ] || SUMMARY="comment posted"
-  LOGARGS=(log "$ISSUE_KEY" --agent "$AGENT" --action "$ACTION" --summary "$SUMMARY")
+  LOGARGS=(log "$ISSUE_KEY" --agent "$AGENT" --action "$ACTION" --summary "${SUMMARY:-comment posted}")
   [ -n "$ROLE" ] && LOGARGS+=(--role "$ROLE")
   [ -n "$COMMENT_ID" ] && LOGARGS+=(--comment "$COMMENT_ID")
-  "$CTX" "${LOGARGS[@]}" || die "comment posted but ctx log failed (comment ${COMMENT_ID:-?})"
+  "$CTX" "${LOGARGS[@]}"
+}
+if [ "$LOG" -eq 1 ]; then
+  record_context || degraded "ctx log failed"
+fi
+
+# A log entry is still useful to the Stop hook without an acknowledgement.
+if [ -z "$COMMENT_ID" ]; then
+  if [ "${NT:-0}" -gt 0 ]; then echo "dispatch=unconfirmed"; fi
+  degraded "missing comment acknowledgement"
+  exit 3
+fi
+DELIVERS=0
+if [ "${NT:-0}" -gt 0 ]; then
+  TARGET_ID=$(printf '%s' "$TARGETS" | cut -f2)
+  if ! printf '%s' "$RESP" | python3 -I -c '
+import json, sys
+rows = json.load(sys.stdin).get("trigger_outcomes")
+if not isinstance(rows, list):
+    sys.exit(1)
+matches = [r for r in rows if isinstance(r, dict) and r.get("target_id") == sys.argv[1]]
+sys.exit(0 if len(matches) == 1 and matches[0].get("reason_code") in (None, "", "ok") else 1)
+' "$TARGET_ID"; then
+    echo "dispatch=unconfirmed"
+    echo "post-comment: posted, dispatch unconfirmed for $TARGET_ID" >&2
+    exit 3
+  fi
+  DELIVERS=1
+  echo "dispatch=confirmed"
+fi
+
+if [ "$DELIVERS" -eq 1 ]; then
+  TW="$HERE/../tools/trace_writer.py"
+  ACTOR="$(printf '%s' "$AGENT" | tr '[:upper:]' '[:lower:]')"
+  PROXY=""
+  case "$ACTOR" in
+    orchestrator|plan|dev|dev-debug|test|review|finalize|ocr|human) ;;
+    *) ACTOR=human; PROXY="$AGENT" ;;
+  esac
+  TRACE_KEY="${ISSUE_KEY:-$ISSUE}"
+  PR_URLS="$(printf '%s' "$BODY" | grep -oE 'https://github\.com/[^[:space:])]+/pull/[0-9]+' || true)"
+
+  # G20 pairs a handoff with a later delivery of the exact comment ID.
+  if [ -n "$DELEGATE" ]; then
+    H_DATA="$(python3 -I -c '
+import json, sys
+issue, agent, reason, pr, comment, proxy = sys.argv[1:]
+data = dict(issue_key=issue, next_agent=agent.lower(), reason=reason, comment=comment)
+if pr:
+    data["pr_url"] = pr
+if proxy:
+    data["posted_by"] = proxy
+print(json.dumps(data))
+' "$TRACE_KEY" "$DELEGATE" "${SUMMARY:-delegated}" "${PR_URLS%%$'\n'*}" "$COMMENT_ID" "$PROXY")"
+    python3 -I "$TW" emit --workspace "$WORKSPACE" --phase P6 --actor "$ACTOR" \
+      --action handoff_enqueued --data "$H_DATA" >/dev/null \
+      || degraded "handoff trace failed"
+  fi
+
+  writeback() {
+    python3 -I "$TW" writeback --workspace "$WORKSPACE" --actor "$ACTOR" \
+      --field "$1" --value "$2" --issue-id "$TRACE_KEY" --posted-by "$PROXY" \
+      >/dev/null || degraded "$1 writeback failed"
+  }
+  writeback comment "$COMMENT_ID"
+  # Each distinct PR is evidence for G3/H3. Keep status in this shell.
+  while IFS= read -r PR_URL; do
+    [ -n "$PR_URL" ] || continue
+    writeback pr_url "$PR_URL"
+  done < <(printf '%s\n' "$PR_URLS" | sort -u)
+  if [ "$FORCE" -eq 1 ]; then
+    writeback comment_gate_override "${OVERRIDDEN:-${ROLE:-dev}:${SIZE:-0}B}"
+  fi
 fi
 
 # Record the delegation so the next one is gated on this one being closed.
 if [ -n "$DELEGATE" ] && [ -n "$ISSUE_KEY" ]; then
-  "$CTX" state "$ISSUE_KEY" --agent "$DELEGATE" --state in_progress >/dev/null 2>&1 || true
+  "$CTX" state "$ISSUE_KEY" --agent "$DELEGATE" --state in_progress >/dev/null || degraded "could not record delegation state"
   if [ "$LOG" -eq 1 ]; then
     "$CTX" log "$ISSUE_KEY" --agent "$AGENT" --action delegated \
       --summary "delegated to $DELEGATE" \
-      ${COMMENT_ID:+--comment "$COMMENT_ID"} >/dev/null 2>&1 || true
-  fi
-
-  # A delegation IS a dispatch. G20 and G23 read `handoff_enqueued` and nothing
-  # else emitted it, so a real dispatch read as "no dispatch in this run" and
-  # G20 passed without inspecting anything -- the drafted-never-delivered case
-  # it exists for went green. One action, one event, from the path that does it.
-  # The actor is the dispatcher, which is the agent running this script; if the
-  # writeback half above did not run, ACTOR is not set yet.
-  if [ -f "$TW" ]; then
-    H_ACTOR="${ACTOR:-$(printf '%s' "$AGENT" | tr '[:upper:]' '[:lower:]')}"
-    case "$H_ACTOR" in
-      orchestrator|plan|dev|dev-debug|test|review|finalize|ocr) ;;
-      *) H_ACTOR="human" ;;
-    esac
-    # Name the PR this handoff covers, so H1 can tell "this PR went
-    # somewhere" from "someone dispatched something". A handoff that names
-    # no PR is a routing event and exempts nothing.
-    H_PR="${PR_URL:-}"
-    if [ -z "$H_PR" ]; then
-      H_PR="$(printf '%s' "$BODY" | grep -oE 'https://github\.com/[^[:space:])]+/pull/[0-9]+' | head -1 || true)"
-    fi
-    if [ -n "$H_PR" ]; then
-      H_DATA="{\"issue_key\": \"${ISSUE_KEY:-$ISSUE}\", \"next_agent\": \"$DELEGATE\", \"reason\": \"${SUMMARY:-delegated}\", \"pr_url\": \"$H_PR\"}"
-    else
-      H_DATA="{\"issue_key\": \"${ISSUE_KEY:-$ISSUE}\", \"next_agent\": \"$DELEGATE\", \"reason\": \"${SUMMARY:-delegated}\"}"
-    fi
-    python3 -I "$TW" emit \
-      --workspace "$WORKSPACE" --phase P6 --actor "$H_ACTOR" \
-      --action handoff_enqueued \
-      --data "$H_DATA" \
-      >/dev/null 2>&1 || true
+      --comment "$COMMENT_ID" >/dev/null || degraded "could not log delegation"
   fi
 fi
 
@@ -620,7 +584,7 @@ fi
 # the state was set to in_progress and nothing in the sanctioned path ever
 # cleared it, so every later dispatch to that agent was refused forever.
 if [ -n "${ISSUE_KEY:-}" ] && [ -n "${AGENT:-}" ] && [ "$NOTE" -eq 0 ]; then
-  "$CTX" state "$ISSUE_KEY" --agent "$AGENT" --state done >/dev/null 2>&1 || true
+  "$CTX" state "$ISSUE_KEY" --agent "$AGENT" --state done >/dev/null || degraded "could not close delegation state"
 fi
 
-exit 0
+exit "$POST_RC"

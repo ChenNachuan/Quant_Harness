@@ -126,8 +126,9 @@ if command -v shellcheck >/dev/null 2>&1; then
   shellcheck -S warning -e SC2155 harness/setup.sh harness/daemon/daemon-harness.sh \
     && ok "shellcheck clean" || bad "shellcheck reported findings"
 
-  # verify.sh is ours, so hold it to the full warning level.
-  shellcheck -S warning scripts/verify.sh \
+  # verify.sh is ours, so hold it to the full warning level (except SC2337
+  # from newer shellcheck releases on pre-existing `printf | grep -q` checks).
+  shellcheck -S warning -e SC2337 scripts/verify.sh \
     && ok "shellcheck clean (verify.sh)" || bad "shellcheck reported findings in verify.sh"
 else
   note "shellcheck not installed; skipped"
@@ -353,7 +354,7 @@ exit 0
 
 outcomes_file = td / "outcomes.json"
 
-def run(body, outcomes):
+def run(body, outcomes, expected=3):
     outcomes_file.write_text(json.dumps(outcomes), encoding="utf-8")
     bodyf = td / "body.md"
     bodyf.write_text(body, encoding="utf-8")
@@ -368,9 +369,11 @@ def run(body, outcomes):
     e["QUANT_WORKSPACE"] = str(ws)
     e["QUANT_CONTEXT_DIR"] = str(ctxdir)
     e["FAKE_OUTCOMES"] = str(outcomes_file)
-    subprocess.run(["bash", str(PC), "QUANT-901", "--content-file", str(bodyf),
+    proc = subprocess.run(["bash", str(PC), "QUANT-901", "--content-file", str(bodyf),
                     "--agent", "dev"], capture_output=True, text=True,
                    env=e, cwd=str(repo))
+    want("post-comment returns the dispatch status", proc.returncode == expected,
+         f"expected {expected}, got {proc.returncode}: {proc.stderr}")
     out = []
     files = [ws / ".multica" / "task" / "execution_trace.jsonl"]
     per = ws / ".multica" / "task" / "execution_traces"
@@ -407,10 +410,14 @@ want("a dropped mention writes no delivery writeback",
 
 # Positive control: one that fired IS a delivery.
 ev = run(BODY, {"id": "c2", "trigger_outcomes": [
-    {"target_id": "11111111-1111-1111-1111-111111111111"}]})
+    {"target_id": "11111111-1111-1111-1111-111111111111"}]}, expected=0)
 want("a fired mention does write a delivery writeback",
      wrote_delivery(ev),
      "actions=%s" % [e.get("action") for e in ev])
+
+for response in ({}, {"id": "missing"}, {"id": "wrong", "trigger_outcomes": [
+        {"target_id": "22222222-2222-2222-2222-222222222222"}]}):
+    want("unconfirmed dispatch writes no delivery", not wrote_delivery(run(BODY, response)))
 
 # And every mention dropped is still not a delivery, even with several.
 ev = run(BODY, {"id": "c3", "trigger_outcomes": [
@@ -545,7 +552,8 @@ rows.write_text(
 p = subprocess.run(["bash", "scripts/component-rows.sh", str(rows)],
                    capture_output=True, text=True)
 want("the parser refuses a malformed row", p.returncode != 0)
-want("the parser names the row", "BROKEN" in (p.stderr + p.stdout))
+want("the parser identifies the row without printing its contents",
+     "line 2" in p.stderr and "BROKEN" not in p.stderr)
 want("the parser emits no row after a bad one", "good2" not in p.stdout)
 
 # The consuming loop must see the failure. A process substitution hides it;
@@ -725,7 +733,13 @@ fi
 # Run the entrypoint the way the daemon does and assert what it produces.
 echo "assembly smoke"
 WS="$(mktemp -d)"
-trap 'rm -rf "$WS"' EXIT
+cleanup_verify() {
+  chmod -R u+w "$WS/.quant-releases" 2>/dev/null || true
+  rm -rf "$WS"
+  if [ -n "${VERIFY_TMP:-}" ]; then rm -rf "$VERIFY_TMP"; fi
+  if [ -n "${MC_STUB:-}" ]; then rm -f "$MC_STUB"; fi
+}
+trap cleanup_verify EXIT
 
 MULTICA_WORKSPACE_DIR="$WS" \
 MULTICA_HARNESS_REPO="file://$ROOT" \
@@ -761,7 +775,7 @@ fi
 # Quant platform tooling must land where the hooks resolve it.
 for f in \
   "$WS/bin/ctx" "$WS/bin/mention" "$WS/bin/post-comment" "$WS/bin/orch-reconcile" \
-  "$WS/bin/plan-intake" \
+  "$WS/bin/plan-intake" "$WS/bin/acceptance-verdict" \
   "$WS/bin/gate-bypass" "$WS/bin/prod-approve" "$WS/bin/third-party-review" \
   "$WS/bin/mc" \
   "$WS/hooks/guard-mention.sh" "$WS/hooks/require-context.sh" \
@@ -787,7 +801,7 @@ do
   [ -e "$f" ] && ok "assembled $(basename "$f")" || bad "assembled output missing: $f"
 done
 
-NGATES="$(find "$WS/gates" -maxdepth 1 -name 'g[0-9][0-9]_*.py' 2>/dev/null | wc -l | tr -d ' ')"
+NGATES="$(find -H "$WS/gates" -maxdepth 1 -name 'g[0-9][0-9]_*.py' 2>/dev/null | wc -l | tr -d ' ')"
 NSRC="$(find gates -maxdepth 1 -name 'g[0-9][0-9]_*.py' 2>/dev/null | wc -l | tr -d ' ')"
 if [ "$NGATES" -eq "$NSRC" ] && [ "$NGATES" -ge 15 ]; then
   ok "assembled all $NGATES gate modules"
@@ -795,14 +809,14 @@ else
   bad "assembled $NGATES gate modules, expected $NSRC (and at least 15)"
 fi
 
-if find "$WS/tools" "$WS/gates" -type d -name __pycache__ 2>/dev/null | grep -q .; then
+if find -H "$WS/tools" "$WS/gates" -type d -name __pycache__ 2>/dev/null | grep -q .; then
   bad "assembly shipped __pycache__ into the workspaces root"
 else
   ok "assembly ships no __pycache__"
 fi
 
 for f in "$WS/bin/ctx" "$WS/bin/mention" "$WS/bin/post-comment" "$WS/bin/orch-reconcile" \
-         "$WS/bin/plan-intake" \
+         "$WS/bin/plan-intake" "$WS/bin/acceptance-verdict" \
          "$WS/bin/gate-bypass" "$WS/bin/prod-approve" "$WS/bin/third-party-review" \
          "$WS/bin/mc" \
          "$WS/hooks/guard-mention.sh" "$WS/hooks/require-context.sh" \
@@ -822,7 +836,7 @@ else
   bad "assembled gates do not run from the workspaces root"
 fi
 
-if find "$WS/tools" "$WS/gates" -type d -name __pycache__ 2>/dev/null | grep -q .; then
+if find -H "$WS/tools" "$WS/gates" -type d -name __pycache__ 2>/dev/null | grep -q .; then
   bad "running the assembled gates left __pycache__ in the workspaces root"
 else
   ok "assembled gates leave no __pycache__ behind"
@@ -965,6 +979,7 @@ sys.exit(0 if sys.argv[2] in json.dumps(doc, ensure_ascii=False) else 1)
 else
   bad "settings.json mangled a workspaces path containing sed metacharacters"
 fi
+chmod -R u+w "$WSJ/.quant-releases"
 rm -rf "$(dirname "$WSJ")"
 
 # ── 8. Idempotency ──────────────────────────────────────────────────
@@ -972,6 +987,29 @@ rm -rf "$(dirname "$WSJ")"
 # Linux; md5sum is not on stock macOS.
 snapshot() { find "$1" -type f -print0 | sort -z | xargs -0 cksum; }
 
+# Execute real assembled commands in an isolated one-gate fixture.
+python3 -IB - "$WS" <<'LOOPS'
+import os, sys, subprocess, tempfile
+from pathlib import Path
+ws = Path(sys.argv[1])
+sys.path.insert(0, str(ws))
+from gates import _lib
+with tempfile.TemporaryDirectory(prefix="gate fixture ") as tmp:
+    root = Path(tmp)
+    (root / "gates").mkdir()
+    (root / "gates/g01_task_type.py").symlink_to(ws / "gates/g01_task_type.py")
+    for name in ("dev", "dev-debug", "finalize", "orchestrator", "plan", "review", "test"):
+        text = _lib.assemble_prompt_owner_layers(ws / "agents" / name)
+        loop, = [s.split("# mine:")[0].strip().strip(chr(96)) for s in text.splitlines()
+                 if "# mine:" in s and "gates/g*.py" in s]
+        assert loop == 'for p in "$HARNESS_ROOT"/gates/g*.py; do python3 "$p" --workspace . || exit 1; done', loop
+        env = dict(os.environ, HARNESS_ROOT=tmp)
+        env.pop("QUANT_ISSUE_KEY", None)
+        proc = subprocess.run(["bash", "-c", loop], cwd=tmp, env=env,
+                              text=True, capture_output=True)
+        assert proc.returncode == 0 and "G1 " in proc.stdout, (name, proc)
+LOOPS
+ok "all seven assembled owner loops executed a real gate"
 echo "idempotency"
 before="$(snapshot "$WS")"
 MULTICA_WORKSPACE_DIR="$WS" \
@@ -997,7 +1035,7 @@ else
   bad "issue-context.schema.json is not valid JSON"
 fi
 
-for f in bin/ctx bin/mention bin/post-comment \
+for f in bin/ctx bin/mention bin/post-comment bin/acceptance-verdict \
          bin/orch-reconcile bin/plan-intake bin/gate-bypass bin/prod-approve \
          bin/third-party-review bin/mc bin/dqc-dispatch bin/dqc-refetch \
          hooks/guard-mention.sh hooks/require-context.sh; do
@@ -1023,6 +1061,18 @@ done
 # that only 3.12 can parse is a crash for every agent run, not a style note.
 SYS_PY="$(PATH=/usr/bin:/bin:/usr/sbin:/sbin; command -v python3 || true)"
 if [ -n "$SYS_PY" ]; then
+  if "$SYS_PY" -IB -c 'import sys
+sys.path.insert(0, ".")
+from dqc.dispatcher import _parse_iso_datetime
+from gates import finalize, verdict
+stamp = _parse_iso_datetime("2026-12-01T00:00:00Z")
+assert stamp and stamp.utcoffset().total_seconds() == 0
+assert {"G18", "G24"} <= set(verdict.VETO_GATES)
+assert {"G18", "G24"} <= {r["name"] for r in finalize.run_all([], use_gh=False)}'; then
+    ok "system Python runs UTC parsing and mandatory close-out checks"
+  else
+    bad "system Python runtime check failed"
+  fi
   if "$SYS_PY" -c 'import py_compile,sys
 from pathlib import Path
 bad=[]
@@ -1048,9 +1098,7 @@ else
   bad "ctx.py, mention.py, orch_reconcile.py or plan_intake.py does not compile"
 fi
 
-# sync-agents.py is repo-side rollout tooling. It is deliberately NOT shipped
-# to the workspaces root — an agent that could rewrite its own instructions is
-# not a gate — but it still has to parse and import cleanly.
+# Prompt assembly imports this module in the release.
 if python3 -I -m py_compile scripts/sync-agents.py 2>/dev/null; then
   ok "scripts/sync-agents.py compiles"
 else
@@ -1076,7 +1124,7 @@ fi
 echo "mention gate"
 GATE=hooks/guard-mention.sh
 T="$(mktemp -d)"
-trap 'rm -rf "$WS" "$T"' EXIT
+VERIFY_TMP="$T"
 
 gate_run() {
   # $1 = payload JSON, $2 = optional body file content
@@ -1132,10 +1180,10 @@ else
 fi
 
 GATE_OUT="$(gate_run 'not json at all')"
-if [ -z "$GATE_OUT" ]; then
-  ok "fails open on unreadable hook input"
+if printf '%s' "$GATE_OUT" | grep -q '"permissionDecision": *"deny"'; then
+  ok "unreadable hook input denied"
 else
-  bad "gate denied on unreadable input: $GATE_OUT"
+  bad "malformed Bash request allowed"
 fi
 
 # A gate that can hang is worse than no gate: with onFailure:"block" a stuck
@@ -1303,11 +1351,11 @@ fi
 T3="$T/ctx-trace"
 mkdir -p "$T3/.multica/task"
 python3 -I tools/trace_writer.py emit --workspace "$T3" --phase P2 \
-  --actor dev --action code_changed --data '{"issue_key":"K","files":["a.py"],"diff_stat":"a.py | 2 +"}' >/dev/null 2>&1
+  --actor dev --action code_changed --data '{"issue_key":"DEV-3","files":["a.py"],"diff_stat":"a.py | 2 +"}' >/dev/null 2>&1
 python3 -I tools/trace_writer.py emit --workspace "$T3" --phase P3 \
-  --actor dev --action test_run --data '{"issue_key":"K","cmd":"pytest","exit_code":0,"log_path":"task/t.log","test_count":1,"failed_count":0}' >/dev/null 2>&1
+  --actor dev --action test_run --data '{"issue_key":"DEV-3","cmd":"pytest","exit_code":0,"log_path":"task/t.log","test_count":1,"failed_count":0}' >/dev/null 2>&1
 python3 -I tools/trace_writer.py emit --workspace "$T3" --phase P4 \
-  --actor dev --action pr_created --data '{"issue_key":"K","url":"https://github.com/o/r/pull/9","target_branch":"feat/x","source_branch":"feat","sha":"abc"}' >/dev/null 2>&1
+  --actor dev --action pr_created --data '{"issue_key":"DEV-3","url":"https://github.com/o/r/pull/9","target_branch":"feat/x","source_branch":"feat","sha":"abc"}' >/dev/null 2>&1
 printf '{"pr_url":"https://github.com/o/r/pull/4"}\n' > "$T/meta.json"
 if "$CTX" distill DEV-3 --trace "$T3/.multica/task/execution_trace.jsonl" --metadata "$T/meta.json" >/dev/null 2>&1; then
   ok "ctx distill writes the structured layer"
@@ -1795,9 +1843,7 @@ want("--agent is validated before the comment is posted",
 # #102 -- the override record must name the gate that was bent. Four checks
 # take --force: the 结论 shape (two directions), the role size cap, and the
 # language rule. `role:sizeB` cannot answer "which one".
-want("the override record carries a gate name",
-     "OVERRIDDEN" in pc and re.search(r'--value "\$\{OVERRIDDEN', pc),
-     "the record still stores only role:size")
+# Batch 5c checks the value in the emitted writeback.
 for gate in ("shape:terminal-without-conclusion",
              "shape:conclusion-on-intermediate",
              "size:",
@@ -2447,7 +2493,7 @@ fi
 MC_STUB="$(mktemp)"
 printf '#!/bin/sh\nexit 1\n' > "$MC_STUB"
 chmod +x "$MC_STUB"
-trap 'rm -f "$MC_STUB"' EXIT
+# cleanup_verify also removes the stub.
 MC_EARLY="MULTICA_BIN=$MC_STUB"
 
 # Every one of these asserts the REASON. An exit code alone cannot tell "the
@@ -2792,7 +2838,7 @@ TRACE_LOG="$QUANT_CONTEXT_DIR/.hook-trace.log"
 rm -f "$TRACE_LOG"
 printf '{"tool_name":"Bash","tool_input":{"command":"ls"}}' | bash hooks/guard-mention.sh >/dev/null 2>&1
 printf '{"tool_name":"Bash","tool_input":{"command":"multica issue comment add X --content-file ./r.md"}}' | bash hooks/guard-mention.sh >/dev/null 2>&1
-printf '{"hook_event_name":"Stop"}' | MULTICA_TASK_ID=trace-probe bash hooks/require-context.sh >/dev/null 2>&1
+printf '{"hook_event_name":"Stop"}' | MULTICA_TASK_ID=trace-probe bash hooks/require-context.sh >/dev/null 2>&1 || [ "$?" -eq 2 ]
 
 if [ -f "$TRACE_LOG" ] && grep -q 'pretool.*verdict=allow' "$TRACE_LOG"; then
   ok "guard-mention traces an allow"
@@ -3108,7 +3154,7 @@ want = list(range(1, len(ids) + 1))
 print("ok" if ids == want else f"ids {ids} do not run 1..{len(ids)}")
 PY
 )"
-if [ "$GAP" = "ok" ] && [ "$NGATE" -ge 15 ]; then
+if [ "$GAP" = "ok" ] && [ "$NGATE" -ge 30 ]; then
   ok "$NGATE gate modules present, ids run G01..G$(printf '%02d' "$NGATE")"
 else
   bad "gate ids inconsistent: $GAP (count=$NGATE)"
@@ -3350,11 +3396,11 @@ unset QUANT_CONTEXT_DIR
 # this pass with the rule deleted.
 python3 -I tools/trace_writer.py emit --workspace "$CT" --phase P1 --actor plan \
   --action plan_finalized \
-  --data '{"issue_key":"ZZZ-2", "delivery_mode":"complete_single_turn","recommended_mode":"complete_single_turn","total_estimate_min":30,"iteration_count":3}' >/dev/null 2>&1
+  --data '{"issue_key":"DEV-1", "delivery_mode":"complete_single_turn","recommended_mode":"complete_single_turn","total_estimate_min":30,"iteration_count":3}' >/dev/null 2>&1
 python3 -I tools/trace_writer.py emit --workspace "$CT" --phase P2 --actor dev \
-  --action code_changed --data '{"issue_key":"ZZZ-2", "files":["a.py"],"diff_stat":{"additions":1,"deletions":0}}' >/dev/null 2>&1
+  --action code_changed --data '{"issue_key":"DEV-1", "files":["a.py"],"diff_stat":{"additions":1,"deletions":0}}' >/dev/null 2>&1
 python3 -I tools/trace_writer.py emit --workspace "$CT" --phase P2 --actor dev \
-  --action pr_created --data '{"issue_key":"ZZZ-2", "url":"https://github.com/o/r/pull/1","target_branch":"develop","source_branch":"agent/dev/x","sha":"abc"}' >/dev/null 2>&1
+  --action pr_created --data '{"issue_key":"DEV-1", "url":"https://github.com/o/r/pull/1","target_branch":"develop","source_branch":"agent/dev/x","sha":"abc"}' >/dev/null 2>&1
 python3 -I tools/trace_writer.py writeback --workspace "$CT" --phase P2 --actor dev \
   --field pr_url --value "https://github.com/o/r/pull/1" --target DEV-1 --issue-id DEV-1 >/dev/null 2>&1
 OUT="$(python3 -I gates/contract.py --agent dev --phase post --workspace "$CT" --no-escalate 2>&1 || true)"
@@ -3369,7 +3415,7 @@ fi
 # a split delivery with three iterations was refused too.
 python3 -I tools/trace_writer.py emit --workspace "$CT" --phase P1 --actor plan \
   --action plan_finalized \
-  --data '{"issue_key":"ZZZ-2", "delivery_mode":"split_by_factor","recommended_mode":"split_by_factor","total_estimate_min":30,"iteration_count":3}' >/dev/null 2>&1
+  --data '{"issue_key":"DEV-1", "delivery_mode":"split_by_factor","recommended_mode":"split_by_factor","total_estimate_min":30,"iteration_count":3}' >/dev/null 2>&1
 OUT="$(python3 -I gates/contract.py --agent dev --phase post --workspace "$CT" --no-escalate 2>&1 || true)"
 if printf '%s' "$OUT" | grep -q 'single-turn-is-one-iteration'; then
   bad "a when:equals premise fired for a delivery_mode it does not name"
@@ -3497,7 +3543,7 @@ fi
 # merge sha is recorded *by* finalize, in the pr_merged event it emits after
 # this check. Requiring the merge before the close-out is circular.
 python3 -I tools/trace_writer.py emit --workspace "$CT7" --phase P2 --actor dev \
-  --action code_changed --data '{"issue_key":"ZZZ-2", "files":["a.py"],"diff_stat":{"additions":1,"deletions":0}}' >/dev/null 2>&1
+  --action code_changed --data '{"issue_key":"QUANT-900", "files":["a.py"],"diff_stat":{"additions":1,"deletions":0}}' >/dev/null 2>&1
 python3 -I tools/trace_writer.py writeback --workspace "$CT7" --phase P2 --actor dev \
   --field pr_url --value "https://github.com/o/r/pull/9" --target QUANT-900 --issue-id QUANT-900 >/dev/null 2>&1
 python3 -I tools/trace_writer.py writeback --workspace "$CT7" --phase P1 --actor plan \
@@ -3521,7 +3567,7 @@ export QUANT_CONTEXT_DIR="$CT8/issue-context"
 mkdir -p "$QUANT_CONTEXT_DIR"
 bash bin/ctx init QUANT-901 --id x --title t --agent orchestrator >/dev/null 2>&1
 python3 -I tools/trace_writer.py emit --workspace "$CT8" --phase P3 --actor test \
-  --action test_run --data '{"issue_key":"ZZZ-2", "cmd":"pytest","exit_code":1,"log_path":"t.log","test_count":5,"failed_count":3}' >/dev/null 2>&1
+  --action test_run --data '{"issue_key":"QUANT-901", "cmd":"pytest","exit_code":1,"log_path":"t.log","test_count":5,"failed_count":3}' >/dev/null 2>&1
 if python3 -I gates/contract.py --agent dev-debug --phase pre --workspace "$CT8" --no-escalate >/dev/null 2>&1; then
   ok "dev-debug can start on the failure that routed it"
 else
@@ -3565,15 +3611,14 @@ else
   bad "bin/mc metadata set left no trace of the write"
 fi
 
-# …and it must not turn a non-role caller into one. An unrecognised actor is a
-# human, never a role that would then own someone else's outputs.
+# A successful server write with no trace identity must report partial failure.
+RC=0
 QUANT_WORKSPACE="$CT9" QUANT_AGENT=not_a_role MULTICA_BIN="$MS9/multica" \
-  bash bin/mc metadata DEV-1 set --key recommended_mode --value split_by_ac >/dev/null 2>&1
-TF="$(traces "$CT9")"
-if [ -n "$TF" ] && grep -q '"actor": *"human"' $TF 2>/dev/null; then
-  ok "a metadata write by an unknown caller is recorded as human"
+  bash bin/mc metadata DEV-1 set --key recommended_mode --value split_by_ac >/dev/null 2>&1 || RC=$?
+if [ "$RC" -eq 3 ] && ! grep -q '"actor": *"human"' "$TF"; then
+  ok "unknown metadata writer reported without inventing a human"
 else
-  bad "a metadata write invented a role for its actor"
+  bad "unknown metadata writer passed or was labelled human"
 fi
 rm -rf "$CT9" "$MS9"
 
@@ -4777,7 +4822,7 @@ fakebin = td / "bin"
 fakebin.mkdir()
 (fakebin / "multica").write_text("""#!/usr/bin/env bash
 if [ "$1" = "issue" ] && [ "$2" = "comment" ] && [ "$3" = "add" ]; then
-  echo "comment-uuid-1"; exit 0
+  echo '{"id":"comment-uuid-1","trigger_outcomes":[{"target_id":"11111111-1111-1111-1111-111111111111","reason_code":"ok"}]}'; exit 0
 fi
 if [ "$1" = "issue" ] && [ "$2" = "get" ]; then
   echo '{"identifier":"QUANT-901","key":"QUANT-901","id":"QUANT-901","title":"t"}'
@@ -4889,15 +4934,29 @@ actions = [e.get("action") for e in trace_events()]
 if "writeback" in actions:
     bad.append(f"#25 a --note emitted a delivery writeback: {actions} (rc={r.returncode} {r.stderr.strip()[-60:]})")
 
-# #26 `--delegate` is a dispatch. G20/G23 read `handoff_enqueued`; the script
-# only wrote ctx state and a log entry, so a real dispatch read as "no
-# dispatch in this run" and G20 passed without inspecting anything.
+# #102 Inspect what the writer stored after a forced language override.
 reset()
+r = run(["--force"], "请继续 [@Dev](mention://agent/11111111-1111-1111-1111-111111111111)\n")
+if r.returncode or not any(
+        e.get("action") == "writeback"
+        and e["data"].get("field") == "comment_gate_override"
+        and e["data"].get("value") == "language:chinese-on-intermediate"
+        for e in trace_events()):
+    bad.append(f"#102 missing override reason (rc={r.returncode} {r.stderr[-120:]})")
+
+# #26 Exercise the actual consumer. A handoff emitted after its delivery
+# writeback exists on disk but cannot pass G20.
+reset()
+sys.path.insert(0, str(ROOT))
+from gates import g20_dispatch_mention
 r = run(["--delegate", "Dev"],
-        "Go ahead, [@Dev](mention://agent/11111111-1111-1111-1111-111111111111)\n")
-actions = [e.get("action") for e in trace_events()]
-if "handoff_enqueued" not in actions:
-    bad.append(f"#26 --delegate emitted no handoff_enqueued: {actions}")
+        "Go ahead, [@Dev](mention://agent/11111111-1111-1111-1111-111111111111)\n",
+        agent="Orchestrator")
+events = trace_events()
+if r.returncode or not any(e.get("action") == "handoff_enqueued" for e in events):
+    bad.append(f"#26 delegation failed or missing handoff (rc={r.returncode} {r.stderr[-120:]})")
+elif not g20_dispatch_mention.check(events).passed:
+    bad.append("#26 G20 rejected a real delegation")
 
 # #27 The delegate's state is set in_progress and nothing in the sanctioned
 # path clears it, so every later dispatch to that agent is refused. The member
@@ -5122,7 +5181,7 @@ if g12._invoked(owners, "G9", "gates.g09_plan_vs_diff"):
 
 # And when the seat does carry its own command line naming G9, both pass.
 (role / "instructions.md").write_text(
-    "Do the work.\n\n`for p in gates/g*.py; do python3 $p.py --workspace .;"
+    "Do the work.\n\n`for p in gates/g*.py; do python3 \"$p\" --workspace .;"
     " done  # mine: G9 G12`\n", encoding="utf-8")
 owners = assemble_prompt_owner_layers(role)
 if not g11._cited(owners, "G9", "gates.g09_plan_vs_diff"):
@@ -5393,7 +5452,7 @@ gtemit P1 dev    plan_drafted      '{"issue_key":"K","path":"task/plan.md","sect
 gtemit P2 dev    code_changed      '{"issue_key":"K","files":["a.py"],"diff_stat":"a.py | 2 +"}'
 gtemit P3 dev    test_run          '{"issue_key":"K","cmd":"pytest","exit_code":0,"log_path":"task/t.log","test_count":1,"failed_count":0}'
 gtemit P4 dev    pr_created        '{"issue_key":"K","url":"https://github.com/o/r/pull/9","target_branch":"main","source_branch":"feat","sha":"abc"}'
-gtemit P5 dev    review_verdict    '{"issue_key":"K","verdict":"approved","reviewer":"review","findings_count":0,"must_fix_count":0}'
+gtemit P5 review review_verdict    '{"issue_key":"K","verdict":"approved","reviewer":"review","findings_count":0,"must_fix_count":0}'
 gtemit P5 ocr    review_verdict    '{"issue_key":"K","verdict":"approved","reviewer":"ocr","findings_count":0,"must_fix_count":0,"severity_counts":{},"category_counts":{}}'
 gtemit P6 dev    writeback         '{"field":"pr_url","value":"https://github.com/o/r/pull/9","target":"K","issue_id":"K"}'
 gtemit M-1 dev   blocked_set       '{"issue_key":"K","reason_code":"env_missing","evidence":"Traceback: permission denied on the runner"}'
@@ -5656,6 +5715,7 @@ wb  = [ev("writeback", "dev", 2, field="pr_url",
           target="multica", issue_id="QUANT-1")]
 code = [ev("code_changed", "dev", 3, files=["a.py"], diff_stat={"additions": 1, "deletions": 0})]
 failing = code + prs + wb + [
+    ev("test_run", "test", 3, exit_code=0, test_count=1, failed_count=0),
     ev("review_verdict", "ocr", 4, verdict="approved", reviewer="ocr",
        findings_count=0, must_fix_count=0, severity_counts={}, category_counts={}),
     ev("review_verdict", "review", 5, verdict="approved", reviewer="review",
@@ -5801,24 +5861,11 @@ else
 fi
 rm -f "$HND_PY"
 
-# #161 — the circuit breaker must open even when it cannot count. The counter
-# write used to end `|| true`, so a read-only or full block directory meant
-# `already_blocked` never tripped and EVERY later Stop was blocked with no way
-# out — the exact wedge the breaker exists to prevent. A Stop hook's trade-off
-# is fail-open.
-BRK="$(mktemp -d)"
-export QUANT_CONTEXT_DIR="$BRK"
-mkdir -p "$BRK/.stop-blocks"
-printf '4\n' > "$BRK/.stop-blocks/${MULTICA_TASK_ID:-probe}"
-chmod 500 "$BRK/.stop-blocks"
-BRK_OUT="$(printf '{"hook_event_name":"Stop"}' \
-  | MULTICA_TASK_ID=probe-task MULTICA_AGENT_NAME=dev bash hooks/require-context.sh 2>&1)"
-BRK_RC=$?
-chmod 700 "$BRK/.stop-blocks"
-if [ "$BRK_RC" -eq 0 ]; then
-  ok "an unwritable block counter opens the circuit rather than wedging"
+# A managed run never gives up checking its log due to a counter error.
+if printf '{"hook_event_name":"Stop"}' | MULTICA_TASK_ID=probe-task bash hooks/require-context.sh >/dev/null 2>&1; then
+  bad "managed task stopped without task context"
 else
-  bad "require-context blocked with an unwritable counter (rc=$BRK_RC): $BRK_OUT"
+  ok "managed task requires a log"
 fi
 unset QUANT_CONTEXT_DIR
 

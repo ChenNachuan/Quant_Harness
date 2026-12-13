@@ -33,7 +33,8 @@
 #                tree recorded against another workspace's trace is a
 #                conclusion about the wrong code.
 #
-# Writes .multica/task/ocr-report.json and emits a `review_verdict` trace event with
+# Keeps the latest report per issue in .multica/task/ocr-report.<issue>.json
+# and emits a `review_verdict` trace event with
 # reviewer=ocr, the severity/category counts, the verdict those counts imply,
 # and the revision range that was reviewed -- a conclusion has to say what it
 # is a conclusion about.
@@ -44,12 +45,7 @@
 
 set -euo pipefail
 
-HERE="$(cd "$(dirname "$0")" && pwd)"
-
-if [ -f "$HERE/../quant-context.env" ]; then
-  # shellcheck disable=SC1091
-  . "$HERE/../quant-context.env"
-fi
+HERE="$(cd -P "$(dirname "$0")" && pwd)"
 
 die() { echo "third-party-review: $*" >&2; exit 2; }
 usage() {
@@ -106,19 +102,23 @@ if [ -n "$TO" ] && [ -z "$FROM" ]; then
 fi
 
 ROOT="$(cd "$HERE/.." && pwd)"
-TW="${QUANT_TOOLS:-$ROOT/tools}/trace_writer.py"
+TW="$ROOT/tools/trace_writer.py"
 [ -f "$TW" ] || die "trace_writer.py not found at $TW"
 G19="$ROOT/gates/g19_thirdparty_review.py"
 [ -f "$G19" ] || die "g19_thirdparty_review.py not found at $G19"
 
 REPORT_DIR="$WORKSPACE/.multica/task"
-mkdir -p "$REPORT_DIR"
-OUT="$REPORT_DIR/ocr-report.json"
-
-# Nothing stale may be graded as this run's conclusion. An ocr that exits 0
-# without writing would otherwise leave the previous round's report on disk
-# and this script would read it as today's verdict.
-rm -f "$OUT"
+if [ "$DRY" -eq 1 ]; then
+  OUT="$REPORT_DIR/ocr.${ISSUE:-ISSUE}.XXXXXXXX/ocr-report.json"
+else
+  [ -n "$ISSUE" ] || die "no issue -- pass --issue or set QUANT_ISSUE_KEY"
+  [[ "$ISSUE" =~ ^[a-zA-Z0-9_.-]+$ ]] || die "invalid issue key"
+  [ ! -L "$WORKSPACE/.multica" ] && [ ! -L "$REPORT_DIR" ] || die "unsafe report directory"
+  mkdir -p "$REPORT_DIR"
+  REPORT_DIR="$(mktemp -d "$REPORT_DIR/ocr.$ISSUE.XXXXXXXX")"
+  trap 'rm -rf -- "$REPORT_DIR"' EXIT
+  OUT="$REPORT_DIR/ocr-report.json"
+fi
 
 CMD=(ocr review --audience agent --format json --output "$OUT" --repo "$WORKSPACE")
 [ -n "$FROM" ] && CMD+=(--from "$FROM")
@@ -144,16 +144,16 @@ if ! command -v ocr >/dev/null 2>&1; then
   die "ocr not found on PATH — a missing second opinion is a failure, not a skip"
 fi
 
-if ! "${CMD[@]}" >/dev/null 2>"$REPORT_DIR/ocr-stderr.log"; then
-  echo "third-party-review: ocr failed; see $REPORT_DIR/ocr-stderr.log" >&2
+if ! "${CMD[@]}" >/dev/null; then
+  echo "third-party-review: ocr failed" >&2
   exit 2
 fi
-[ -s "$OUT" ] || die "ocr produced no report at $OUT — a missing second opinion is a tooling error, not an empty review"
+[ ! -L "$OUT" ] && [ -f "$OUT" ] && [ -s "$OUT" ] || die "ocr produced no report at $OUT — a missing second opinion is a tooling error, not an empty review"
 
 # Grade it with the gate's own rule, then emit the verdict it implies. Both
 # halves read one mapping.
 python3 -I - "$OUT" "$WORKSPACE" "$TW" "$G19" "$FROM" "$TO" "$COMMIT" "$ISSUE" <<'PY'
-import importlib.util, json, sys
+import hashlib, importlib.util, json, sys
 from pathlib import Path
 
 report_path, ws, tw, g19p = (Path(sys.argv[1]), Path(sys.argv[2]),
@@ -173,7 +173,8 @@ def tooling(msg):
     sys.exit(2)
 
 try:
-    report = json.loads(report_path.read_text(encoding="utf-8"))
+    raw_report = report_path.read_bytes()
+    report = json.loads(raw_report.decode("utf-8"))
 except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
     tooling(f"could not read the report at {report_path}: {exc}")
 
@@ -228,6 +229,12 @@ for c in comments:
 # from, so they travel with the verdict rather than living only in a file.
 # The revision matters too: a conclusion that does not say what it reviewed
 # can be hung on any revision.
+# Publish only complete, graded reports. Concurrent runs grade private files.
+latest = report_path.parent.parent / f"ocr-report.{ISSUE}.json"
+try:
+    report_path.replace(latest)
+except OSError as exc:
+    tooling(f"could not publish report: {exc}")
 data = {
     "verdict": verdict,
     "findings_count": len(comments),
@@ -235,7 +242,8 @@ data = {
     "severity_counts": sev,
     "category_counts": cat,
     "issue_key": ISSUE,
-    "report_path": str(report_path),
+    "report_path": str(latest),
+    "report_sha256": hashlib.sha256(raw_report).hexdigest(),
     "reviewed_from": FROM or "",
     "reviewed_to": TO or "",
     "reviewed_commit": COMMIT or "",
@@ -261,6 +269,6 @@ if rc != 0:
 print(f"third-party-review: verdict={verdict}")
 print(f"                    findings={len(comments)}  must_fix={must_fix}")
 print(f"                    severity={sev or '{}'}  category={cat or '{}'}")
-print(f"                    report={report_path}")
+print(f"                    report={latest}")
 sys.exit(0 if verdict in g19.APPROVED else 1)
 PY
