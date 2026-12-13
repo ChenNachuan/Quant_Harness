@@ -6023,6 +6023,7 @@ fi
 
 if bin/dqc-dispatch --self-test >/dev/null 2>&1 \
    && bin/dqc-refetch --help >/dev/null 2>&1 \
+   && [ -f "$WS/dqc-lib/dqc/__init__.py" ] \
    && [ -x "$WS/bin/dqc-dispatch" ] \
    && "$WS/bin/dqc-dispatch" --self-test >/dev/null 2>&1 \
    && [ -x "$WS/bin/dqc-refetch" ] \

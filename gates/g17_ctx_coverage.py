@@ -159,7 +159,7 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
             return GateResult(
                 gate=GATE_ID, passed=False,
                 evidence="development run has no issue context file reachable from this workspace",
-                hint="`bin/ctx init <key> --title \"…\"` and write `bin/ctx summary` / `bin/ctx note`",
+                hint="`bin/ctx init <key> --id <issue-id> --title \"…\"` and write `bin/ctx summary` / `bin/ctx note`",
                 detail={"actors": actors, "ctx_found": False, "bounce_to": actors[0]},
             )
         # Non-development runs without a reachable context file are allowed.
