@@ -237,30 +237,51 @@ def context_dir() -> Path:
     return DEFAULT_CONTEXT_DIR
 
 
+def checked_path(parent, name):
+    root = context_dir().expanduser()
+    path = parent / name
+    if root.is_symlink() or parent.is_symlink() or path.is_symlink():
+        raise CtxError("symlinks are not permitted in issue context paths")
+    try:
+        path.resolve().relative_to(root.resolve())
+    except (ValueError, RuntimeError) as exc:
+        raise CtxError("path outside issue context") from exc
+    return path
+
+
+def checked_key(key):
+    if (not isinstance(key, str) or not ISSUE_KEY_RE.fullmatch(key)
+            or key.lower() in ("index", "roster")):
+        raise CtxError(f"invalid issue key {key!r}")
+    return key
+
+
 def index_path() -> Path:
-    return context_dir() / "index.json"
+    return checked_path(context_dir(), "index.json")
 
 
 def lock_path_for(key: str) -> Path:
-    d = context_dir() / ".locks"
+    d = checked_path(context_dir(), ".locks")
     d.mkdir(parents=True, exist_ok=True)
-    return d / f"{key}.lock"
+    return checked_path(d, f"{checked_key(key)}.lock")
 
 
 def file_for(key: str) -> Path:
-    return context_dir() / f"{key}.json"
+    return checked_path(context_dir(), f"{checked_key(key)}.json")
 
 
 class IssueLock:
     """Per-issue flock. ctx writes are rare and short; blocking is fine."""
 
-    def __init__(self, key: str) -> None:
-        self.path = lock_path_for(key)
+    def __init__(self, key: str, *, index=False) -> None:
+        self.path = (checked_path(checked_path(context_dir(), ".locks"), ".index.lock")
+                     if index else lock_path_for(key))
         self._fh = None
 
     def __enter__(self) -> "IssueLock":
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._fh = open(self.path, "a+", encoding="utf-8")
+        self._fh = os.fdopen(os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                                     0o600), "a+", encoding="utf-8")
         fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
         return self
 
@@ -304,6 +325,8 @@ def read_doc(key: str) -> dict:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise CtxError(f"{path} is not valid JSON: {exc}") from exc
+    if not isinstance(doc, dict) or not isinstance(doc.get("issue"), dict) or doc["issue"].get("key") != key:
+        raise CtxError("context document does not match its filename")
     return doc
 
 
@@ -420,9 +443,11 @@ def load_index() -> dict[str, str]:
         return {}
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return {}
-    return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError as exc:
+        raise CtxError("corrupt context index") from exc
+    if not isinstance(data, dict):
+        raise CtxError("invalid context index")
+    return {k: checked_key(v) for k, v in data.items()}
 
 
 def save_index(index: dict[str, str]) -> None:
@@ -437,7 +462,10 @@ def resolve_key(ref: str) -> str:
 
     index = load_index()
     if ref in index:
-        return index[ref]
+        key = checked_key(index[ref])
+        if read_doc(key)["issue"].get("id") != ref:
+            raise CtxError("index entry disagrees with context id")
+        return key
     if file_for(ref).is_file():
         return ref
 
@@ -445,15 +473,17 @@ def resolve_key(ref: str) -> str:
     dirp = context_dir()
     if dirp.is_dir():
         for cand in sorted(dirp.glob("*.json")):
-            if cand.name == "index.json":
+            if cand.is_symlink() or cand.name in ("index.json", "roster.json"):
                 continue
             try:
                 doc = json.loads(cand.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError):
                 continue
-            issue = doc.get("issue") or {}
+            issue = doc.get("issue") if isinstance(doc, dict) else None
+            if not isinstance(issue, dict):
+                continue
             if issue.get("key") == ref or issue.get("id") == ref:
-                return cand.stem
+                return checked_key(cand.stem)
 
     raise CtxError(f"unknown issue {ref!r}; run `ctx init` first")
 
@@ -504,11 +534,16 @@ def cmd_init(args: argparse.Namespace) -> int:
                 }
             ],
         }
-        write_doc(key, doc)
-
-        index = load_index()
-        index[args.id] = key
-        save_index(index)
+        # Lock order is issue, then index. The reserved lock cannot be
+        # selected as an issue. Keep both held through publication.
+        with IssueLock("index", index=True):
+            index = load_index()
+            if args.id in index and index[args.id] != key:
+                raise CtxError("issue id is already mapped to another key")
+            write_doc(key, doc)
+            index = {i: k for i, k in index.items() if k != key}
+            index[args.id] = key
+            save_index(index)
 
     print(path)
     return 0
@@ -802,17 +837,7 @@ def _read_distill_events(key: str, trace: Path | None) -> list[dict]:
     elif resolved.is_dir() and (resolved / ".multica" / "task").is_dir():
         ws = resolved
     if ws is not None:
-        scoped = gates_lib.read_events(ws, issue_key=key)
-        if scoped:
-            return scoped
-        # Legacy single-issue / test fixtures may pass a key that differs from
-        # the trace's issue_key (e.g. verify.sh: DEV-3 distilling from K.jsonl).
-        # Only fall back when the workspace holds at most one per-issue file.
-        per_dir = ws / ".multica" / "task" / "execution_traces"
-        per_files = list(per_dir.glob("*.jsonl")) if per_dir.is_dir() else []
-        if len(per_files) <= 1:
-            return gates_lib.read_events(ws)
-        return []
+        return gates_lib.read_events(ws, issue_key=key)
 
     groups: list[list[dict]] = []
     for src in _trace_files(trace):
@@ -827,7 +852,9 @@ def _read_distill_events(key: str, trace: Path | None) -> list[dict]:
                 continue
         if group:
             groups.append(group)
-    return gates_lib._merge_and_order(*groups)
+    events = gates_lib._merge_and_order(*groups)
+    gates_lib._validate_scope(events, key, ws)
+    return events
 
 
 def _distill_into(key: str, args: argparse.Namespace) -> int:
@@ -1149,11 +1176,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except CtxError as exc:
-        print(f"ctx: {exc}", file=sys.stderr)
-        return 2
     except BrokenPipeError:
         return 0
+    except (CtxError, OSError, ValueError) as exc:
+        print(f"ctx: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

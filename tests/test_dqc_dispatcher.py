@@ -77,6 +77,122 @@ class TestDQCDispatcher(unittest.TestCase):
                         f"{py_file} imports from {node.module}",
                     )
 
+    def test_utc_and_missing_or_corrupt_queue_are_visible(self):
+        from dqc.dispatcher import main, _parse_iso_datetime
+        utc = _parse_iso_datetime("2026-11-30T16:10:00Z")
+        self.assertEqual(utc.utcoffset(), _dt.timedelta(0))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.assertEqual(main(["--data-root", td, "--dry-run"]), 2)
+            _write_issues(root, [_make_issue("DQC-1", "refetch")])
+            updates_path(root).write_text("{")
+            result = dispatch_issues(root, root, runner=lambda *a, **kw: self.fail("replayed"))
+            self.assertTrue(result.warnings)
+            self.assertFalse(result.dispatch_errors)
+            self.assertEqual(updates_path(root).read_text(), "{")
+
+    def test_invalid_repair_requests_leave_both_entry_points_retryable(self):
+        from unittest import mock
+        from dqc.refetch import main as refetch_main
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cli = ["--data-root", td, "--platform-root", td, "--issue-id", "DQC-1"]
+            runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+            for timeout, params in ((0, {}), (60, {"trade_date": "2026-11-29"})):
+                _write_issues(root, [_make_issue("DQC-1", "refetch", action_params=params)])
+                with mock.patch("dqc.refetch._run_fetch") as fetch:
+                    self.assertEqual(refetch_main(cli + ["--timeout", str(timeout)]), 2)
+                    fetch.assert_not_called()
+                self.assertFalse(list((root / "dqc").glob(".repair-*")))
+                result = dispatch_issues(root, root, timeout=timeout, runner=runner)
+                self.assertEqual(result.dispatch_errors, 1)
+                self.assertFalse(list((root / "dqc").glob(".repair-*")))
+                runner.assert_not_called()
+            _write_issues(root, [_make_issue("DQC-1", "refetch")])
+            self.assertEqual(dispatch_issues(root, root, runner=runner).auto_resolved, 1)
+            runner.assert_called_once()
+
+    def test_reservation_syncs_file_then_directory_and_cleans_failed_creations(self):
+        import os
+        import stat
+        from unittest import mock
+        from dqc.contract import reserve_repair
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_issues(root, [])
+            for fail_at in (1, 2):
+                synced = []
+
+                def sync(fd):
+                    synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+                    if len(synced) == fail_at:
+                        raise OSError("disk error")
+
+                with mock.patch("dqc.contract.os.fsync", side_effect=sync):
+                    with self.assertRaisesRegex(OSError, "disk error"):
+                        reserve_repair(root, "DQC-1")
+                self.assertEqual(synced, [False, True][:fail_at])
+                self.assertFalse(list((root / "dqc").glob(".repair-*")))
+            path = reserve_repair(root, "DQC-1")
+            with self.assertRaisesRegex(ValueError, "unconfirmed repair"):
+                reserve_repair(root, "DQC-1")
+            self.assertTrue(path.is_file())
+
+    def test_manual_refetch_reports_lock_open_failure(self):
+        from unittest import mock
+        from dqc.refetch import main as refetch_main
+        with tempfile.TemporaryDirectory() as td:
+            _write_issues(Path(td), [_make_issue("DQC-1", "refetch")])
+            with mock.patch("dqc.refetch.open_dispatch_lock", side_effect=OSError("lock denied")), \
+                    mock.patch("sys.stderr") as err:
+                rc = refetch_main(["--data-root", td, "--platform-root", td, "--issue-id", "DQC-1"])
+                self.assertEqual(rc, 2)
+                err.write.assert_any_call("dqc-refetch: lock denied")
+
+    def test_repair_crash_is_not_replayed_and_child_receives_no_task_secrets(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_issues(root, [_make_issue("DQC-1", "refetch")])
+            run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "", "SECRET"))
+            with mock.patch.dict("os.environ", MULTICA_TOKEN="SECRET", DQC_WEBHOOK_URL="SECRET",
+                                 QUANT_DATA_ROOT="wrong"), mock.patch(
+                    "dqc.dispatcher.append_issue_update", side_effect=OSError("SECRET")):
+                first = dispatch_issues(root, root, runner=run)
+            self.assertEqual(first.dispatch_errors, 1)
+            self.assertNotIn("SECRET", str(first))
+            env = run.call_args.kwargs["env"]
+            self.assertNotIn("SECRET", env.values())
+            self.assertEqual(env["QUANT_DATA_ROOT"], str(root.resolve()))
+            second = dispatch_issues(root, root, runner=run)
+            self.assertEqual(second.dispatch_errors, 1)
+            self.assertIn("reconcile .repair-", str(second.warnings))
+            run.assert_called_once()
+
+    def test_runtime_rejects_task_shells_and_linked_update_paths(self):
+        from unittest import mock
+        from dqc.contract import check_runtime
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_issues(root, [])
+            with mock.patch.dict("os.environ", MULTICA_TASK_ID="task"):
+                with self.assertRaises(ValueError):
+                    check_runtime(root, root)
+            updates_path(root).symlink_to(root / "outside")
+            with self.assertRaises(ValueError):
+                check_runtime(root, root)
+
+    def test_pending_exemption_is_not_appended_twice(self):
+        from dqc.contract import exemptions_pending_path
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_issues(root, [_make_issue("DQC-1", "exempt")])
+            pending = exemptions_pending_path(root)
+            pending.write_text('{"issue_id":"DQC-1"}\n')
+            result = dispatch_issues(root, root)
+            self.assertEqual(result.exempted, 1)
+            self.assertEqual(len(pending.read_text().splitlines()), 1)
+
     def test_refetch_primary_success_and_same_day_idempotency(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -329,7 +445,7 @@ class TestDQCDispatcher(unittest.TestCase):
                 s = dispatch_issues(root, plat, now=now)
             self.assertEqual(s.investigated, 1)
             self.assertEqual(s.dispatch_errors, 1)
-            self.assertTrue(any("DQC-BAD: dispatch failed (disk full)" in w for w in s.warnings))
+            self.assertTrue(any("DQC-BAD: dispatch failed (RuntimeError)" in w for w in s.warnings))
 
             from dqc.dispatcher import main as dispatch_main
 

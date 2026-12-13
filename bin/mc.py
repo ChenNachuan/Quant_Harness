@@ -206,10 +206,12 @@ def identity_binary() -> str | None:
     edit that file is outside this boundary. The bar is "write a file the next
     assembly overwrites", not "export a variable" — friction, not cryptography.
     """
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    envfile = os.path.join(root, "quant-context.env")
     try:
-        with open(os.path.join(root, "quant-context.env"),
-                  encoding="utf-8") as fh:
+        if os.path.islink(envfile) or os.stat(envfile).st_mode & 0o022:
+            return None
+        with open(envfile, encoding="utf-8") as fh:
             text = fh.read()
     except OSError:
         return None
@@ -217,7 +219,11 @@ def identity_binary() -> str | None:
         line = line.strip()
         if line.startswith("MULTICA_BIN="):
             raw = line.split("=", 1)[1].strip().strip("'\"")
-            return raw if raw and os.path.isfile(raw) else None
+            if (not os.path.isabs(raw) or not os.path.isfile(raw)
+                    or os.path.islink(raw) or not os.access(raw, os.X_OK)
+                    or os.stat(raw).st_mode & 0o022):
+                return None
+            return raw
     return None
 
 
@@ -442,10 +448,12 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(ns, pos.replace("-", "_"), None) in (None, ""):
             refuse(f"{verb} needs <{pos}>")
 
-    # The binary path is a lookup, not a call: resolving it first lets the
-    # identity check below ask the server who this process is.
+    managed = (".quant-releases" in os.path.realpath(__file__).split(os.sep)
+               or bool(os.environ.get("MULTICA_TASK_ID") or os.environ.get("MULTICA_AGENT_ID")))
     try:
-        mc = find_multica()
+        mc = identity_binary() if managed else find_multica()
+        if not mc:
+            refuse("managed operations require an installed Multica CLI")
     except McError as exc:
         print(f"mc: {exc}", file=sys.stderr)
         return 2
@@ -482,6 +490,25 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
 
+    closing = verb in ("status", "issue-create") and getattr(ns, "status", None) == "done"
+    metadata_set = verb == "metadata" and getattr(ns, "op", "") == "set"
+    actor = None
+    if closing or (managed and metadata_set):
+        trusted = identity_binary()
+        if not trusted:
+            refuse("this write requires a verified identity")
+        try:
+            proc = subprocess.run([trusted, "agent", "whoami", "--output", "json"],
+                                  capture_output=True, text=True, timeout=10, check=True)
+            identity = json.loads(proc.stdout)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            refuse("cannot verify caller identity")
+        if not isinstance(identity, dict) or not isinstance(identity.get("name"), str):
+            refuse("missing verified agent name")
+        actor = identity["name"].lower().strip()
+        if closing and actor != "finalize":
+            refuse("only Finalize may set done")
+        mc = trusted
     rc = subprocess.run([mc, *argv_out], check=False).returncode
 
     # ── dual-write: a metadata write is a writeback ─────────────────────────
@@ -494,16 +521,17 @@ def main(argv: list[str] | None = None) -> int:
     # run back to Plan. The design calls for both layers; this is the half
     # that was missing.
     #
-    # Non-fatal: a writeback that fails must never undo a metadata write that
-    # landed.
-    if rc == 0 and verb == "metadata" and str(getattr(ns, "op", "")) == "set":
-        _emit_metadata_writeback(str(ns.key), str(ns.value), str(ns.issue))
+    # Report partial success separately. Retrying the remote write is unsafe.
+    if rc == 0 and metadata_set:
+        if not _emit_metadata_writeback(str(ns.key), str(ns.value), str(ns.issue), actor):
+            print("mc: metadata updated but trace writeback failed", file=sys.stderr)
+            return 3
     return rc
 
 
-def _emit_metadata_writeback(key: str, value: str, issue: str) -> None:
+def _emit_metadata_writeback(key: str, value: str, issue: str, actor=None) -> bool:
     """Record the metadata write on the trace, the layer the gates read."""
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     tools = os.path.join(root, "tools")
     if tools not in sys.path:
         sys.path.insert(0, tools)
@@ -511,26 +539,26 @@ def _emit_metadata_writeback(key: str, value: str, issue: str) -> None:
         import trace_writer  # noqa: PLC0415 - lazy so mc works without the tree
         allowed = set(trace_writer.ALLOWED_ACTORS)
     except Exception:  # noqa: BLE001 - the writeback is best-effort
-        allowed = {"human"}
-    actor = (os.environ.get("QUANT_AGENT")
+        return False
+    actor = (actor or os.environ.get("QUANT_AGENT")
              or os.environ.get("MULTICA_AGENT_NAME") or "").strip().lower()
-    if actor not in allowed:
-        actor = "human"
+    if actor not in allowed or actor == "human":
+        return False
     ws = (os.environ.get("QUANT_WORKSPACE")
           or os.environ.get("MULTICA_WORKSPACE") or ".")
     tw = os.path.join(root, "tools", "trace_writer.py")
     if not os.path.isfile(tw):
-        return
+        return False
     try:
-        subprocess.run(
+        return subprocess.run(
             [sys.executable, "-I", tw, "writeback",
              "--workspace", ws, "--actor", actor,
              "--field", key, "--value", value,
              "--issue-id", issue, "--target", "multica"],
-            check=False, capture_output=True,
-        )
-    except OSError:
-        pass
+            check=False, capture_output=True, timeout=30,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 if __name__ == "__main__":

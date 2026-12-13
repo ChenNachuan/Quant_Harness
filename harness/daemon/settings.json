@@ -21,7 +21,8 @@
           {
             "type": "command",
             "command": "@HOOKS_DIR@/require-context.sh",
-            "timeout": 15
+            "timeout": 15,
+            "onFailure": "block"
           }
         ]
       }

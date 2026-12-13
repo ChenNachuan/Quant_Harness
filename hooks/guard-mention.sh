@@ -62,9 +62,7 @@ print(json.dumps({
   exit 0
 }
 
-# Unreadable or unexpected input is not a policy violation. Fail open here and
-# rely on rule 2 inside post-comment.
-#
+# A managed Bash call must have a bounded, parseable command.
 # The read is bounded on purpose. Claude Code writes the payload and closes the
 # pipe; a plain `cat` waits for EOF, so an open or wedged stdin would hang the
 # hook until its timeout — and with onFailure:"block" that would deny every Bash
@@ -88,12 +86,11 @@ while time.time() < end:
         break
     buf += chunk
     if len(buf) > 1048576:
-        break
+        raise SystemExit(2)
 sys.stdout.buffer.write(buf)
 ' 2>/dev/null || true)"
 if [ -z "$INPUT" ]; then
-  trace allow "empty-input"
-  allow
+  deny "Cannot verify an empty or oversized Bash hook request."
 fi
 
 COMMAND="$(printf '%s' "$INPUT" | python3 -I -c '
@@ -105,12 +102,11 @@ except Exception:
 ti = d.get("tool_input") or {}
 if isinstance(ti, dict):
     cmd = ti.get("command")
-    if isinstance(cmd, str):
+    if isinstance(cmd, str) and cmd.strip() and "\x00" not in cmd:
         sys.stdout.write(cmd)
 ' 2>/dev/null || true)"
 if [ -z "$COMMAND" ]; then
-  trace allow "no-command"
-  allow
+  deny "Cannot verify a malformed Bash hook request."
 fi
 
 # ── rule 0: command position — raw `multica`, and PRs aimed at main ─────────
@@ -119,37 +115,17 @@ fi
 # text appearing anywhere: `grep multica README.md` is not a multica call.
 #
 # The matcher lives in its own file with its own fixtures because the whole
-# lockdown rests on it. Fail open on a matcher error: a broken hook that
-# blocks every Bash call is worse than one that is briefly wrong.
-#
-# Exit codes have to be unambiguous for that to work. Python exits 1 on an
-# uncaught exception, so 1 cannot also mean "denied" — a traceback would be
-# read as a policy refusal and, with a blocking hook, would wedge the session.
+# lockdown rests on it. Matcher errors and policy refusals both deny the call.
 # The matcher reserves **3** for its verdict and leaves 1/2 to the interpreter.
-if [ -x "$HERE/guard-command.py" ] || [ -f "$HERE/guard-command.py" ]; then
-  set +e
-  DENY_REASON="$(python3 -I "$HERE/guard-command.py" --check "$COMMAND" 2>&1)"
-  GC_RC=$?
-  set -e
-  if [ "$GC_RC" -eq 3 ]; then
-    deny "${DENY_REASON:-command refused}"
-  elif [ "$GC_RC" -ne 0 ]; then
-    trace allow "guard-command-error rc=$GC_RC"
-  fi
-fi
+[ -f "$HERE/guard-command.py" ] || deny "Command policy is unavailable."
+GC_RC=0
+DENY_REASON="$(python3 -I "$HERE/guard-command.py" --check "$COMMAND" 2>&1)" || GC_RC=$?
+case "$GC_RC" in
+  0) ;;
+  3) deny "${DENY_REASON:-command refused}" ;;
+  *) deny "Command policy failed (exit $GC_RC)." ;;
+esac
 
-# ── rule 1: no direct comment writes ────────────────────────────────────────
-# Matches `multica … comment … add|update`, `$M … comment … add|update`, and a
-# bare `issue comment add`. post-comment's own command line never contains that
-# text — it shells out to multica from inside the script — so this cannot
-# false-positive on the sanctioned path.
-#
-# Matched against a copy with quotes removed, not the verbatim line. With the
-# quotes intact, *documenting* the forbidden form was itself forbidden:
-# `grep -rn "issue comment add" docs/` and `git log --grep='multica issue comment add'`
-# both tripped this rule. A quoted span is data. (The raw-multica rule above is
-# about command position, so an actual `multica issue comment add` is refused
-# there whether or not its arguments are quoted.)
 CMD_BARE="$(printf '%s' "$COMMAND" | sed -e "s/'[^']*'//g" -e 's/"[^"]*"//g')"
 if printf '%s' "$CMD_BARE" | grep -Eq 'issue[[:space:]]+comment[[:space:]]+(add|update)\b' \
    || printf '%s' "$CMD_BARE" | grep -Eq 'multica[^&|;]*comment[^&|;]*\b(add|update)\b'; then

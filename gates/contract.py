@@ -49,6 +49,8 @@ class ContractError(Exception):
 
 
 def load_contract(agent: str) -> dict:
+    if Path(agent).name != agent or agent in ("", ".", ".."):
+        raise ContractError("invalid role name")
     path = HARNESS_DIR / "agents" / agent / "contract.yaml"
     if not path.is_file():
         raise ContractError(f"no contract for {agent!r} at {path}")
@@ -61,7 +63,10 @@ def load_contract(agent: str) -> dict:
         spec.loader.exec_module(mod)
     except Exception as exc:  # noqa: BLE001
         raise ContractError(f"template reader failed: {exc}") from exc
-    doc = mod.parse_template(path.read_text(encoding="utf-8"), str(path))
+    try:
+        doc = mod.parse_template(path.read_text(encoding="utf-8"), str(path))
+    except (OSError, ValueError, mod.SyncError) as exc:
+        raise ContractError(f"invalid contract {path}: {exc}") from exc
     if not isinstance(doc, dict):
         raise ContractError(f"{path}: contract must be a map")
     _validate_shape(doc, str(path))
@@ -125,84 +130,14 @@ def _validate_shape(doc: dict, path: str) -> None:
 def _events(workspace, issue_key: str | None = None) -> list[dict]:
     try:
         from gates import _lib as gates_lib
-        return gates_lib.read_events(workspace, issue_key=issue_key)
-    except Exception:  # noqa: BLE001 - no trace yet is not a contract failure
-        return []
+        return gates_lib.read_events_for_cli(workspace, issue=issue_key)[0]
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ContractError(f"cannot read issue trace: {exc}") from exc
 
 
-def _issue_key_of(events: list[dict]) -> str | None:
-    """Which issue this run is on, said by the run itself.
-
-    `task_started.issue_key` is the authoritative statement; a writeback's
-    `issue_id` is the fallback. Never inferred from filenames or ordering.
-    """
-    key = None
-    for e in events:
-        d = e.get("data") or {}
-        if e.get("action") == "task_started" and d.get("issue_key"):
-            key = str(d["issue_key"])
-        elif e.get("action") == "writeback" and d.get("issue_id") and key is None:
-            key = str(d["issue_id"])
-    return key
-
-
-def _ctx_doc(workspace, events=None) -> dict | None:
-    """This run's context document — never "the first one alphabetically".
-
-    A workspace holds one context per issue. Returning the first `*.json` with
-    an `issue` key meant a run on ZZZ-2 could be graded against AAA-1's
-    acceptance criteria: the check read the wrong issue's answer sheet and
-    passed on someone else's work.
-
-    With no issue key on the trace and more than one document, there is no
-    honest way to pick — so nothing is returned and `ctx_field` rows report
-    the context as missing. A wrong context is worse than no context.
-    """
-    env = os.environ.get("QUANT_CONTEXT_DIR")
-    roots = []
-    if env:
-        roots.append(Path(env))
-    if workspace:
-        ws = Path(workspace)
-        roots += [ws / "issue-context", ws.parent / "issue-context"]
-    # The env root and the workspace root are usually the same directory.
-    # Counting the same document twice made "exactly one" unreachable and the
-    # single-document case fell through to "cannot pick" every time.
-    seen_roots: set = set()
-    want = _issue_key_of(list(events or []))
-    docs: list[dict] = []
-    seen_docs: set = set()
-    for root in roots:
-        key_root = str(root)
-        if key_root in seen_roots or not root.is_dir():
-            continue
-        seen_roots.add(key_root)
-        for p in sorted(root.glob("*.json")):
-            if p.name in ("index.json", "roster.json"):
-                continue
-            try:
-                doc = json.loads(p.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if isinstance(doc, dict) and "issue" in doc:
-                ident = doc.get("issue")
-                ident = (str(ident.get("key") or ident.get("id") or "")
-                         if isinstance(ident, dict) else str(ident or ""))
-                if ident in seen_docs:
-                    continue
-                seen_docs.add(ident)
-                docs.append(doc)
-    if not docs:
-        return None
-    if want:
-        for doc in docs:
-            iss = doc.get("issue")
-            ident = str((iss or {}).get("key") or (iss or {}).get("id") or "") \
-                if isinstance(iss, dict) else str(iss or "")
-            if ident == want:
-                return doc
-        return None
-    return docs[0] if len(docs) == 1 else None
+def _ctx_doc(workspace, events=None, issue_key=None) -> dict | None:
+    from gates._lib import context_for, _issue_key_of
+    return context_for(workspace, issue_key or _issue_key_of(events or []))
 
 
 def _metadata_map(events: list[dict]) -> dict:
@@ -267,7 +202,12 @@ def _value_of(entry: dict, events: list[dict], meta: dict, ctx: dict | None,
         return first_v, first_e
 
     if kind == "metadata":
-        return meta.get(key), None
+        source = next((e for e in reversed(events) if e.get("action") == "writeback"
+                       and (e.get("data") or {}).get("field") == key), None)
+        expected = actor or entry.get("from")
+        if expected and (not source or source.get("actor") != expected):
+            return None, None
+        return meta.get(key), source
 
     if kind == "ctx_field":
         return _dig(ctx or {}, key), None
@@ -422,9 +362,10 @@ def check_contract(agent: str, phase: str, workspace=None, issue_key: str | None
     if phase not in ("pre", "post"):
         raise ContractError(f"phase must be pre or post, got {phase!r}")
     doc = load_contract(agent)
+    issue_key = issue_key or os.environ.get("QUANT_ISSUE_KEY")
     events = _events(workspace, issue_key)
     meta = _metadata_map(events)
-    ctx = _ctx_doc(workspace, events)
+    ctx = _ctx_doc(workspace, events, issue_key)
 
     if phase == "pre":
         rows = doc["inputs_required"]
@@ -500,6 +441,7 @@ def _issue_identity(workspace, events=None, issue_key: str | None = None) -> str
         from gates import _lib as gates_lib
         return gates_lib._ctx_alias_map(workspace).get(issue_key, issue_key)
     events = list(events if events is not None else _events(workspace))
+    from gates._lib import _issue_key_of
     who = (_issue_key_of(events) or "").strip()
     if who:
         return who
@@ -542,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="gates/contract")
     p.add_argument("--agent", required=True)
     p.add_argument("--phase", required=True, choices=("pre", "post"))
-    p.add_argument("--workspace")
+    p.add_argument("--workspace", default=os.environ.get("QUANT_WORKSPACE") or ".")
     p.add_argument("--issue", help="issue key for per-issue trace (or set QUANT_ISSUE_KEY)")
     p.add_argument("--json", action="store_true")
     p.add_argument("--no-escalate", action="store_true",

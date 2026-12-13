@@ -27,11 +27,11 @@ dispatch work on it — it is the desk that opens work, not a unit of work.
 
 1. `bin/mc children <tracker>` — what already exists.
 2. Read `docs/ROADMAP.md`'s stage table; record its stage count —
-   `bin/mc metadata set <tracker> --key roadmap_stages --value <N>`.
+   `bin/mc metadata <tracker> set --key roadmap_stages --value <N>`.
 3. `bin/mc issue-create --title … --parent <tracker> --stage <n> …` for each
    task in the **next unfinished stage**. The stage number is the roadmap
    stage: S1 → 1, S2 → 2.
-4. `bin/mc assign <new-key> --to Dev Team` — create then assign, two steps.
+4. `bin/mc assign <new-key> --to "Dev Team"` — create then assign, two steps.
 
 Sub-issues get `--stage`, always. A child with no stage never wakes anybody,
 which is exactly how a roadmap stops looking alive (`gates/g28_roadmap_advanced.py`).
@@ -95,4 +95,4 @@ are binding; this file does not restate them.
 
 ## Gates I run
 
-`for p in gates/g*.py; do python3 $p.py --workspace .; done  # mine: G1 G2 G3 G4 G5 G6 G7 G8 G9 G10 G11 G12 G13 G15 G16 G17 G18 G19 G20 G21 G22 G23 G24 G25 G28 G29 G30`
+`for p in gates/g*.py; do python3 "$p" --workspace . || exit 1; done  # mine: G1 G2 G3 G4 G5 G6 G7 G8 G9 G10 G11 G12 G13 G15 G16 G17 G18 G19 G20 G21 G22 G23 G24 G25 G28 G29 G30`

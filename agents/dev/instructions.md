@@ -49,4 +49,4 @@ is not evidence. **The output belongs in `.multica/task/*.log` and the trace's
 
 ## Gates I run
 
-`for p in gates/g*.py; do python3 $p.py --workspace .; done  # mine: G1 G2 G3 G4 G5 G6 G7 G8 G9 G10 G12 G13 G14 G15 G16 G17 G18 G19 G24 G26 G27 G30`
+`for p in gates/g*.py; do python3 "$p" --workspace . || exit 1; done  # mine: G1 G2 G3 G4 G5 G6 G7 G8 G9 G10 G12 G13 G14 G15 G16 G17 G18 G19 G24 G26 G27 G30`

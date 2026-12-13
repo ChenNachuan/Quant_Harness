@@ -19,8 +19,9 @@ exit 0 everything passes · exit 1 anything failed · exit 2 refused
   H7  check_terminal_intent_consistency  no claiming "no code delivered"
                              while a merge is on the books
 
-H1 reaches GitHub through `gh` when it can. Offline it validates the URL shape
-and reports UNVERIFIED rather than passing on nothing. Analysis and operation
+G18 and G24 apply to every task type. H1 requires live GitHub evidence.
+An explicit offline check in the operator checkout reports UNVERIFIED.
+Analysis and operation
 runs skip H1/H2/H4 — they have no MR and never had one, and running PR gates
 against them is noise.
 
@@ -66,6 +67,10 @@ MAX_ROUNDS = 3
 # names here are the ones a runner and a report share; docs/features/finalize.md
 # is a rendering of this, not the other way round.
 HARD_GATE_TO_BOUNCE: dict[str, dict] = {
+    "G18": {"name": "prod_op_approval", "reject_reason": "other",
+            "bounce_to": "human", "why": "production operations require prior approval"},
+    "G24": {"name": "finalize_monopoly", "reject_reason": "other",
+            "bounce_to": "human", "why": "only the closer can merge and close"},
     "H1": {"name": "mr_status", "reject_reason": "mr_not_merged",
            "bounce_to": "orchestrator",
            "why": "an unmerged MR is the orchestration layer's to resolve"},
@@ -114,7 +119,9 @@ KB_PHASES_REQUIRING_CLOSE = {"pre_dev", "parallel"}
 # completeness gap — sending it to `review` with "go look again" would be
 # answering the wrong question. The evidence still lists every failure.
 FIRST_FAIL_RANK = {
-    "H7": 0,   # the two facts cannot both be true
+    "H7": -3,  # contradictory terminal intent always routes to orchestration
+    "G18": -2,
+    "G24": -1,
     "H4": 1,   # work left blocked
     "H2": 2,   # the grade
     "H1": 3,   # the merge
@@ -148,7 +155,7 @@ def _gh_pr(url: str) -> dict | None:
     try:
         out = subprocess.run(
             ["gh", "pr", "view", num, "--repo", f"{owner}/{repo}",
-             "--json", "baseRefName,headRefName,isDraft,state,mergeCommit"],
+             "--json", "baseRefName,headRefName,headRefOid,isDraft,state,mergeCommit,headRepositoryOwner,headRepository"],
             capture_output=True, text=True, timeout=20, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -156,7 +163,8 @@ def _gh_pr(url: str) -> dict | None:
     if out.returncode != 0:
         return None
     try:
-        return json.loads(out.stdout)
+        pr = json.loads(out.stdout)
+        return pr if isinstance(pr, dict) else None
     except json.JSONDecodeError:
         return None
 
@@ -181,7 +189,7 @@ def _branch_exists(owner: str, repo: str, branch: str) -> bool | None:
     # Only a genuine 404 means the ref is gone. `gh api` exits 1 for 401/403,
     # rate limits and 5xx too, and treating those as "branch absent" made
     # H1's live cleanup cross-check pass on a request that never answered.
-    if "Not Found" in (out.stderr or ""):
+    if re.search(r"\bHTTP 404\b", out.stderr or ""):
         return False
     return None
 
@@ -191,16 +199,14 @@ def check_pr_status(events: list[dict], use_gh: bool = True) -> dict:
     if not prs:
         return {"name": "H1", "passed": True,
                 "evidence": "no PR opened in this run"}
-    merged = {str((e.get("data") or {}).get("url", "")) for e in _lib.events_with(events, "pr_merged")}
+    merged = {e["data"].get("url"): e["data"].get("merge_commit_sha")
+              for e in _lib.events_with(events, "pr_merged") if e.get("data")}
     # A handoff covers a PR iff it *names* that PR. It used to be a global
     # `has(events, "handoff_enqueued")` boolean, and since a routing event
     # fires on every dispatch, almost any real trace made it True -- which
     # exempted every unmerged PR in the run and quietly closed H1. See
     # `_lib.handoff_covers_pr` for the matching rule.
     handoffs = _lib.events_with(events, "handoff_enqueued")
-    cleaned = {str((e.get("data") or {}).get("branch", "")).strip()
-               for e in _lib.events_with(events, "branch_deleted")}
-    cleaned.discard("")
     problems, notes = [], []
 
     for e in prs:
@@ -222,36 +228,42 @@ def check_pr_status(events: list[dict], use_gh: bool = True) -> dict:
 
         live = _gh_pr(url) if use_gh else None
         if live is None:
-            notes.append(f"{url}: UNVERIFIED (gh unavailable or unreachable)")
+            (problems if use_gh else notes).append(f"{url}: UNVERIFIED (gh unavailable or unreachable)")
         else:
             head = str(live.get("headRefName", "")).strip()
             notes.append(f"{url}: verified state={live.get('state')} "
                          f"base={live.get('baseRefName')} head={head or '?'} "
                          f"draft={live.get('isDraft')}")
-            if live.get("isDraft"):
+            recorded_head = str(d.get("sha") or "").strip()
+            live_head = str(live.get("headRefOid") or "").strip()
+            if recorded_head and recorded_head != live_head and not (
+                    len(recorded_head) >= 7 and live_head.startswith(recorded_head)):
+                problems.append(f"PR {url} head SHA differs from the recorded revision")
+            if live.get("baseRefName") != target or not head or (source and head != source):
+                problems.append(f"PR {url} branch mismatch")
+            if live.get("isDraft") is not False:
                 problems.append(f"PR {url} is still a draft")
             if not _lib.base_is_deliverable(str(live.get("baseRefName", ""))):
                 problems.append(
                     f"PR {url} really targets {live.get('baseRefName')!r}, "
                     f"not {_lib.INTEGRATION_BRANCH} or a release/* branch")
-            if str(live.get("state", "")).lower() != "merged" and not covered:
-                problems.append(
-                    f"PR {url} is not merged and no handoff names it")
-
-            # A merged PR's source branch should be gone. G27 checks the trace;
-            # this is the live cross-check that the ref really disappeared.
-            if str(live.get("state", "")).lower() == "merged":
-                ref = head or source
-                if ref and ref not in cleaned:
-                    owner_repo = re.match(
-                        r"https://github\.com/([^/]+)/([^/]+)/pull/", url)
-                    if owner_repo:
-                        still = _branch_exists(owner_repo.group(1),
-                                               owner_repo.group(2), ref)
-                        if still:
-                            problems.append(
-                                f"PR {url} is merged but branch {ref!r} still "
-                                f"exists and no branch_deleted is on record")
+            state = str(live.get("state", "")).lower()
+            if state != "merged":
+                if url in merged or state != "open" or not covered:
+                    problems.append(f"PR {url} live state {state!r} does not confirm delivery")
+            else:
+                commit = live.get("mergeCommit")
+                sha = commit.get("oid") if isinstance(commit, dict) else None
+                if url in merged and (not sha or merged[url] != sha):
+                    problems.append(f"PR {url} merge SHA does not match GitHub")
+                # A trace claim cannot substitute for the source ref lookup.
+                owner, repo = url.split("/")[3:5]
+                if "headRepositoryOwner" in live or "headRepository" in live:
+                    origin, project = live.get("headRepositoryOwner"), live.get("headRepository")
+                    owner = origin.get("login") if isinstance(origin, dict) else None
+                    repo = project.get("name") if isinstance(project, dict) else None
+                if not owner or not repo or not head or _branch_exists(owner, repo, head) is not False:
+                    problems.append(f"PR {url} deletion of {head!r} not confirmed")
 
         if url not in merged and not covered:
             problems.append(
@@ -273,9 +285,9 @@ def _latest_review_verdicts(events: list[dict]) -> dict[str, str]:
     current, or an overturned review can still read as `full`.
     """
     latest: dict[str, str] = {}
-    for e in _lib.events_with(events, "review_verdict"):
+    for e in _lib.events_with(_lib.current_revision(events), "review_verdict"):
         d = e.get("data") or {}
-        src = str(d.get("reviewer") or d.get("source") or e.get("actor") or "")
+        src = _lib.reviewer_of(e) or "unverified"
         latest[src] = str(d.get("verdict", "")).lower()
     return latest
 
@@ -296,7 +308,9 @@ def check_review_verdict(events: list[dict], use_gh: bool = True) -> dict:
     twice is still one opinion counted twice.
     """
     del use_gh
-    reviews = _lib.events_with(events, "review_verdict")
+    reviews = _lib.events_with(_lib.current_revision(events), "review_verdict")
+    if any(_lib.reviewer_of(e) not in ("review", "ocr") for e in reviews):
+        return {"name": "H2", "passed": False, "evidence": "reviewer and actor disagree"}
     if not reviews:
         if _lib.has(events, "code_changed") or _lib.has(events, "pr_created"):
             return {"name": "H2", "passed": False,
@@ -340,6 +354,14 @@ def check_review_verdict(events: list[dict], use_gh: bool = True) -> dict:
                 "evidence": f"approved, but only by {sorted(have)} — "
                             f"missing an independent verdict from {missing}",
                 "detail": {"bounce_to": "review", "missing_sources": missing}}
+    from gates import g19_thirdparty_review
+    integrity = g19_thirdparty_review.check(reviews)
+    if not integrity.passed:
+        return {"name": "H2", "passed": False, "evidence": integrity.evidence,
+                "detail": {"bounce_to": "review"}}
+    if layer2_needed(events) and not latest_test_passed(events):
+        return {"name": "H2", "passed": False, "evidence": "latest revision lacks a passing test",
+                "detail": {"bounce_to": "test"}}
     return {"name": "H2", "passed": True,
             "evidence": f"{len(reviews)} review_verdict event(s) from "
                         f"{len(latest)} source(s); latest per source, "
@@ -527,6 +549,17 @@ def mode_of(events: list[dict]) -> str:
     return "legacy_reconcile"
 
 
+def latest_test_passed(events):
+    tests = _lib.events_with(_lib.current_revision(events), "test_run")
+    if not tests:
+        return False
+    data = tests[-1].get("data") or {}
+    numbers = [data.get(k) for k in ("exit_code", "failed_count", "test_count")]
+    if not all(_lib.is_int_count(n) for n in numbers):
+        return False
+    return numbers[:2] == [0, 0] and numbers[2] > 0
+
+
 def verification_level(events: list[dict]) -> tuple[str, str]:
     """How strong the evidence behind this close-out actually is.
 
@@ -542,26 +575,16 @@ def verification_level(events: list[dict]) -> tuple[str, str]:
     # still earn `full` -- the unearned level this function exists to refuse.
     standing = list(_latest_review_verdicts(events).values())
     approved = [v for v in standing if v in APPROVED]
-    tests = _lib.events_with(events, "test_run")
-    passing_tests = []
-    for e in tests:
-        d = e.get("data") or {}
-        # Read the numbers as given. `x or 1` would turn a legitimate exit 0
-        # into a failure, which is how a passing test run would never earn a
-        # `full` no matter what it did.
-        try:
-            failed = d.get("failed_count")
-            code = d.get("exit_code")
-            if failed is not None and code is not None \
-               and int(failed) == 0 and int(code) == 0:
-                passing_tests.append(e)
-        except (TypeError, ValueError):
-            continue
-
-    if approved and passing_tests:
-        return "full", f"{len(approved)} approved review(s) and {len(passing_tests)} passing test run(s)"
+    passing_tests = latest_test_passed(events)
+    sources = set(_latest_review_verdicts(events))
+    credible = sources <= {"review", "ocr"} and (not layer2_needed(events)
+                                                or sources == {"review", "ocr"})
+    if credible and approved and len(approved) == len(standing) and passing_tests:
+        return "full", f"{len(approved)} approved review(s) and a passing latest test run"
     if _lib.events_with(events, "pr_merged") and not standing:
         return "merge_only", "merged with no review verdict on record"
+    if not credible and approved:
+        return "merge_only", "independent review evidence is incomplete"
     if approved and not passing_tests:
         return "merge_only", "approved review but no passing test run"
     if passing_tests and not approved:
@@ -587,18 +610,60 @@ def layer2_verdict(events: list[dict], workspace=None, issue_key=None) -> dict |
     Not development work — an operation, a pure doc change — has no AC layer
     and is not held to one.
     """
-    if workspace is not None and issue_key is not None:
-        events = _lib.read_events(workspace, issue_key=issue_key)
     if not layer2_needed(events):
         return None
-    items: list[dict] = []
-    for v in _writebacks(events, "ac_judgements"):
+    def reject(reason):
+        return {"passed": False, "verdict": "reject", "reason": reason,
+                "unclear": [], "rejected": []}
+
+    declarations = [(i, e["data"]["value"]) for i, e in enumerate(events)
+                    if e.get("action") == "writeback"
+                    and (e.get("data") or {}).get("field") == "ac_checklist"
+                    and "value" in e["data"]]
+    start, expected = 0, set()
+    if declarations:
+        index, raw = declarations[-1]
+        if events[index].get("actor") != "plan":
+            return reject("ac_checklist requires the plan actor")
+        start = index + 1
+        try:
+            rows = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError:
+            return reject("invalid ac_checklist JSON")
+        if not isinstance(rows, list) or not rows:
+            return reject("empty or malformed ac_checklist")
+        for row in rows:
+            key = row.get("id") if isinstance(row, dict) else row
+            if not isinstance(key, str) or not key.strip() or key.strip() in expected:
+                return reject("invalid or duplicate checklist id")
+            expected.add(key.strip())
+    elif mode_of(events) != "legacy_reconcile":
+        return reject("missing ac_checklist for planned delivery")
+
+    items = []
+    for v in _writebacks(_lib.current_revision(events[start:]), "ac_judgements"):
         try:
             parsed = json.loads(v) if isinstance(v, str) else v
-        except (TypeError, json.JSONDecodeError):
-            continue
-        if isinstance(parsed, list):
-            items.extend(i for i in parsed if isinstance(i, dict))
+        except (TypeError, ValueError):
+            return reject("invalid ac_judgements JSON")
+        if not isinstance(parsed, list) or not parsed:
+            return reject("invalid ac_judgements list")
+        batch = set()
+        for item in parsed:
+            key = item.get("ac_id") if isinstance(item, dict) else None
+            if not isinstance(key, str) or not key.strip() or key.strip() in batch:
+                return reject("missing or duplicate ac_id")
+            batch.add(key.strip())
+            items.append(item)
+    actual = {i["ac_id"].strip() for i in items}
+    if expected and expected != actual:
+        return reject(f"AC coverage missing={sorted(expected-actual)} unknown={sorted(actual-expected)}")
+    if expected:
+        for event in _lib.current_revision(events[start:]):
+            if (event.get("action") == "writeback"
+                    and (event.get("data") or {}).get("field") == "ac_judgements"
+                    and event.get("actor") != "test"):
+                return reject("AC judgements require the test actor")
     return ac_rollup(items)
 
 
@@ -638,8 +703,8 @@ def ac_rollup(items: list[dict]) -> dict:
     for i in items:
         v = str(i.get("verdict", "")).lower()
         ac = str(i.get("ac_id") or "?")
-        ref = str(i.get("evidence_ref") or "").strip()
-        if not ref or ref in {"见上文", "see above", "n/a", "none"}:
+        ref = i["evidence_ref"].strip() if isinstance(i.get("evidence_ref"), str) else ""
+        if not ref or ref.lower() in {"见上文", "see above", "n/a", "none", "-", "tbd", "todo"}:
             missing_ref.append(ac)
         if v == "unclear":
             unclear.append(ac)
@@ -684,6 +749,14 @@ def run_all(events: list[dict], use_gh: bool = True, workspace=None, issue_key=N
     """
     skip = TASK_TYPE_SKIP.get(_infer_task_type(events), set())
     out = []
+    from gates import g18_prod_op_approval, g24_finalize_monopoly
+    controls = {m.GATE_ID: m for m in (g18_prod_op_approval, g24_finalize_monopoly)}
+    for gid in _lib.CONTROL_GATES:
+        result = controls[gid].check(events, workspace, issue_key)
+        row = dict(HARD_GATE_TO_BOUNCE[gid], name=gid, passed=result.passed,
+                   evidence=result.evidence)
+        _lib.apply_bypass(row, events, gid)
+        out.append(row)
     for c in CHECKS:
         if c is check_loop_iteration:
             r = c(events, use_gh, workspace=workspace, issue_key=issue_key)
@@ -760,11 +833,16 @@ def main(argv: list[str] | None = None) -> int:
                    help="do not call gh; report UNVERIFIED instead")
     a = p.parse_args(argv)
 
+    if a.no_gh and _lib.load_writer().managed_runtime():
+        p.error("--no-gh is available only for offline checks in the operator checkout")
     if not a.workspace and not a.trace:
         print("finalize: need --workspace or --trace", file=sys.stderr)
         return 2
 
-    events, issue_key = _lib.read_events_for_cli(a.workspace, a.trace, a.issue)
+    try:
+        events, issue_key = _lib.read_events_for_cli(a.workspace, a.trace, a.issue)
+    except (ValueError, OSError) as exc:
+        p.error(str(exc))
     results = run_all(events, use_gh=not a.no_gh, workspace=a.workspace, issue_key=issue_key)
 
     # A check a human overrode is still a failure the gate found. It is not

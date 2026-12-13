@@ -32,7 +32,9 @@ trim() {
   printf '%s' "$s"
 }
 
+line_number=0
 while IFS= read -r row || [ -n "$row" ]; do
+  line_number=$((line_number + 1))
   row="${row%%$'\r'}"
   [ -z "${row// /}" ] && continue
   case "$row" in \#*) continue ;; esac
@@ -60,8 +62,10 @@ EOFROW
   [ "$plugin_subpath" = "-" ] && plugin_subpath=""
   [ "$build_cmd" = "-" ] && build_cmd=""
 
-  if [ -z "$name" ] || [ -z "$repo" ] || [ -z "$ref" ]; then
-    echo "component-rows: malformed row: $row" >&2
+  if [[ ! "$name" =~ ^[[:alnum:]][[:alnum:]_.-]*$ || -z "$repo" || -z "$ref" ||
+        "$repo" == -* || "$ref" == -* || "$plugin_subpath" == /* ||
+        "/$plugin_subpath/" == */../* || "$repo$ref$plugin_subpath" == *$'\t'* ]]; then
+    echo "component-rows: malformed row at line $line_number (check name, repository, ref and relative plugin path)" >&2
     exit 2
   fi
 

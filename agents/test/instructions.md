@@ -36,6 +36,9 @@ bin/acceptance-verdict --workspace . --issue-id QUANT-24 \
   --items '[{"ac_id":"AC-1","verdict":"pass","reason":"tool rejects bad items","evidence_ref":".multica/task/test.log"}]'
 ```
 
+Use the exact IDs from Plan’s latest `ac_checklist`. Judge every ID once
+against the latest code change. Repeat the tests after any later edit.
+
 Each item: `{ac_id, verdict: pass|reject|unclear, reason, evidence_ref}`.
 `evidence_ref` must name a real log or file — not "see above" or "n/a".
 `unclear` is treated as reject downstream.
@@ -59,9 +62,9 @@ Cap: 600 bytes. Command output goes in `.multica/task/*.log` and the trace's
 ## Gates I run
 
 ```bash
-for p in gates/g01_task_type gates/g03_metadata_writeback gates/g04_checklist_completeness gates/g05_loop_breaker gates/g06_ac_completeness gates/g07_verdict_external gates/g08_phase_sequence gates/g12_gates_wired gates/g13_blocked_reason gates/g14_test_authenticity gates/g15_finalize_hard gates/g17_ctx_coverage gates/g26_delivery_shipped gates/g27_branch_cleaned gates/g30_claims_verifiable; do python3 $p.py --workspace .; done
+for p in gates/g01_task_type.py gates/g03_metadata_writeback.py gates/g04_checklist_completeness.py gates/g05_loop_breaker.py gates/g06_ac_completeness.py gates/g07_verdict_external.py gates/g08_phase_sequence.py gates/g12_gates_wired.py gates/g13_blocked_reason.py gates/g14_test_authenticity.py gates/g15_finalize_hard.py gates/g17_ctx_coverage.py gates/g26_delivery_shipped.py gates/g27_branch_cleaned.py gates/g30_claims_verifiable.py; do python3 "$p" --workspace . || exit 1; done
 ```
 
 ## Gates I run
 
-`for p in gates/g*.py; do python3 $p.py --workspace .; done  # mine: G1 G3 G4 G5 G6 G7 G8 G12 G13 G14 G15 G17 G26 G27 G30`
+`for p in gates/g*.py; do python3 "$p" --workspace . || exit 1; done  # mine: G1 G3 G4 G5 G6 G7 G8 G12 G13 G14 G15 G17 G26 G27 G30`

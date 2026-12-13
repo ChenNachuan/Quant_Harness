@@ -50,6 +50,24 @@ HARNESS_DIR = GATE_DIR.parent
 # issue. One constant, because `{"main", "master"}` used to be copied into
 # two files and would have drifted.
 
+# Required even when Finalize is invoked without the aggregate verdict.
+CONTROL_GATES = ("G18", "G24")
+
+
+def current_revision(events):
+    """Evidence preceding the last edit cannot grade the resulting code."""
+    start = max((i + 1 for i, e in enumerate(events)
+                 if e.get("action") == "code_changed"), default=0)
+    return events[start:]
+
+
+def reviewer_of(event):
+    data = event.get("data") or {}
+    actor = event.get("actor")
+    return actor if all(data.get(k) in (None, "", actor)
+                        for k in ("reviewer", "source")) else None
+
+
 INTEGRATION_BRANCH = "develop"
 FORBIDDEN_BASES = {"main", "master"}
 RELEASE_PREFIX = "release/"
@@ -544,7 +562,9 @@ def read_events(workspace: str | Path | None = None,
     for k in dict.fromkeys((canon, raw)):
         path = w.trace_path(workspace, k)
         if path.is_file():
-            per_issue.extend(w.read_trace(path))
+            batch = w.read_trace(path)
+            _validate_scope(batch, canon, workspace)
+            per_issue.extend(batch)
     shared = w.trace_path(workspace)
     if shared.is_file():
         shared_events = w.read_trace(shared)
@@ -563,26 +583,35 @@ def read_events(workspace: str | Path | None = None,
     return per_issue
 
 
+def _validate_scope(events, requested, workspace):
+    aliases = _ctx_alias_map(workspace)
+    ids = set()
+    for event in events:
+        d = event.get("data") or {}
+        for key in (d.get("issue_key"), d.get("issue_id")):
+            if key:
+                ids.add(aliases.get(str(key), str(key)))
+    if requested:
+        ids.add(aliases.get(str(requested), str(requested)))
+    if len(ids) > 1:
+        raise ValueError("conflicting issue identities, select one with --issue")
+    return next(iter(ids), None)
+
+
 def read_events_for_cli(workspace, trace=None, issue=None) -> tuple[list[dict], str | None]:
-    """Read trace events for a CLI invocation and scope to a single issue if unambiguous."""
+    """Never combine different issues to answer a single-issue question."""
     issue_key = issue or os.environ.get("QUANT_ISSUE_KEY") or None
-    events = read_events(workspace, trace, issue_key=issue_key)
-    if issue_key is None and workspace and not trace:
+    if workspace and not trace and not issue_key:
+        folder = Path(workspace) / ".multica/task/execution_traces"
         aliases = _ctx_alias_map(workspace)
-        claims = {
-            aliases.get(k, k)
-            for e in events
-            if e.get("action") == "task_started"
-            for k in [(e.get("data") or {}).get("issue_key")]
-            if k
-        }
-        if len(claims) == 1:
-            derived = next(iter(claims))
-            per_issue = read_events(workspace, issue_key=derived)
-            if per_issue:
-                events = per_issue
-                issue_key = derived
-    return events, issue_key
+        keys = {aliases.get(p.stem, p.stem) for p in folder.glob("*.jsonl")}
+        if len(keys) > 1:
+            raise ValueError("multiple issue traces, select one with --issue")
+    events = read_events(workspace, trace, issue_key=issue_key)
+    scoped = _validate_scope(events, issue_key, workspace)
+    if not issue_key and scoped and workspace and not trace:
+        events = read_events(workspace, issue_key=scoped)
+    return events, scoped
 
 
 def _merge_and_order(*groups: list[dict]) -> list[dict]:
@@ -602,7 +631,7 @@ def _merge_and_order(*groups: list[dict]) -> list[dict]:
     identity to dedupe on -- the content is, and only when it arrives from
     somewhere else.
 
-    `seq` is the writer's order across the whole workspace and is left alone.
+    Sequence breaks timestamp ties, including older files with local counters.
     """
     merged: list[dict] = []
     known: set[str] = set()          # fingerprints taken from earlier sources
@@ -691,18 +720,19 @@ def _ctx_alias_map(workspace: str | Path | None = None) -> dict[str, str]:
     """
     import json as _json
     groups: list[set[str]] = []
+    owners = {}
     candidates: list[Path] = [_ctx_dir()]
     if workspace:
         ws = Path(workspace)
         candidates.append(ws / "issue-context")
         candidates.append(ws.parent / "issue-context")
-    candidates.append(Path("issue-context"))
-    candidates.append(Path("../issue-context"))
+    if not workspace:
+        candidates.extend((Path("issue-context"), Path("../issue-context")))
     for root in candidates:
-        if not root.is_dir():
+        if root.is_symlink() or not root.is_dir():
             continue
         for p in sorted(root.glob("*.json")):
-            if p.name in ("index.json", "roster.json"):
+            if p.is_symlink() or p.name in ("index.json", "roster.json"):
                 continue
             try:
                 doc = _json.loads(p.read_text(encoding="utf-8"))
@@ -713,7 +743,11 @@ def _ctx_alias_map(workspace: str | Path | None = None) -> dict[str, str]:
             issue = doc.get("issue") or {}
             if not isinstance(issue, dict):
                 continue
-            members = {str(x) for x in (issue.get("key"), issue.get("id")) if x}
+            key, uid = issue.get("key"), issue.get("id")
+            if key and uid and key != uid and not _UUID_RE.match(str(key)):
+                if owners.setdefault(str(uid), key) != key:
+                    raise ValueError("conflicting context keys for one issue id")
+            members = {str(x) for x in (key, uid) if x}
             if not members:
                 continue
             merged, rest = set(members), []
@@ -731,6 +765,35 @@ def _ctx_alias_map(workspace: str | Path | None = None) -> dict[str, str]:
         for m in members:
             out[m] = canon
     return out
+
+
+def context_for(workspace, issue=None):
+    """Use the same assembly roots and alias spelling as trace routing."""
+    roots = [_ctx_dir()]
+    if workspace:
+        ws = Path(workspace).resolve()
+        roots.extend([ws / "issue-context", ws.parent / "issue-context"])
+    aliases = _ctx_alias_map(workspace)
+    wanted = aliases.get(issue, issue)
+    found = {}
+    for root in dict.fromkeys(roots):
+        if root.is_symlink():
+            continue
+        for p in sorted(root.glob("*.json")):
+            if p.is_symlink() or p.name in ("index.json", "roster.json"):
+                continue
+            try:
+                doc = json.loads(p.read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                continue
+            obj = doc.get("issue") if isinstance(doc, dict) else None
+            if not isinstance(obj, dict):
+                continue
+            key = str(obj.get("key") or obj.get("id") or "")
+            canonical = aliases.get(key, key)
+            if key and (not wanted or canonical == wanted):
+                found.setdefault(canonical, doc)
+    return next(iter(found.values())) if len(found) == 1 else None
 
 
 def _ctx_issue_mapping(current_key: str, workspace: str | Path | None = None) -> set[str]:

@@ -16,7 +16,7 @@ python3 tools/trace_writer.py emit \
 ```
 
 **Export `QUANT_ISSUE_KEY` first**, then open with `task_started` and
-`context_read` (phase P0). One trace holds every issue that ran here, so the
+`context_read` (phase P0). Each issue has its own trace, so the
 writer refuses any event that names no issue; G4/G8 want both to open a run,
 and `verdict.py` takes no verdict without `task_started`.
 
@@ -75,7 +75,7 @@ no code block.
 
 ## The gates are executable, and they are the grade
 
-Check your contract around the work: `python3 gates/contract.py --agent <you> --phase pre` before you start, `--phase post` before you hand off. A missing input is an `escalate_request`.
+Check your contract around the work: `python3 gates/contract.py --agent <you> --workspace . --phase pre` before you start, `--phase post` before you hand off. A missing input is an `escalate_request`.
 
 `rules/agent-quantities-principles.md` states what each one refuses.
 
@@ -84,8 +84,8 @@ copyable loop. Run yours during the work; run the whole set before you
 close out:
 
 ```bash
-for p in gates/g*.py; do python3 "$p" --workspace .; done
-python3 gates/verdict.py --workspace . --out .multica/task/verdict.json
+for p in gates/g*.py; do python3 "$p" --workspace . || exit 1; done
+python3 gates/verdict.py --workspace . --out .multica/task/verdict.json || exit 1
 python3 gates/finalize.py --workspace .
 ```
 

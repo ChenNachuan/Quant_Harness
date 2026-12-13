@@ -79,7 +79,7 @@ def approval_for(events: list[dict], operation: str, before_seq: int | None = No
     Live means: issued by a human, not expired, and — when `before_seq` is
     given — issued before the operation it authorises. Newest wins.
     """
-    today = _today(now)
+    today = _today_date(now)
     live = None
     for e in events:
         if e.get("action") != "prod_op_approved":
@@ -89,14 +89,18 @@ def approval_for(events: list[dict], operation: str, before_seq: int | None = No
             continue
         if e.get("actor") != HUMAN:
             continue
-        if before_seq is not None and (e.get("seq") or 0) >= before_seq:
+        if not all(isinstance(d.get(k), str) and d[k].strip() for k in ("reason", "by", "ticket")):
+            continue
+        if type(e.get("seq")) is not int or e["seq"] <= 0:
+            continue
+        if before_seq is not None and e["seq"] >= before_seq:
             continue
         # A date, not a string to sort. `"9999-99-99"` and `"zzz"` both sort
         # after the present lexicographically and made a malformed approval
         # immortal -- the same defect as g11's #128 and g22's #140. A
         # malformed expiry is not a live approval.
         exp = _as_date(d.get("expires_at"))
-        if exp is None or exp < _today_date(now):
+        if exp is None or exp < today:
             continue
         live = dict(d)
         live["seq"] = e.get("seq")
@@ -118,6 +122,9 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
         d = e.get("data") or {}
         op = str(d.get("operation") or "")
         seq = e.get("seq")
+        if type(seq) is not int or seq <= 0:
+            problems.append("production operation lacks a valid sequence number")
+            continue
         if op not in PROD_OPS:
             problems.append(
                 f"seq {seq}: operation {op!r} is not in the closed set "

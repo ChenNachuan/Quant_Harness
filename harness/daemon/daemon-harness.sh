@@ -21,60 +21,55 @@
 #   - additive: one failing component is a warning, not a fatal error
 #   - atomic writes: readers never observe a half-written plugins.conf
 #   - bounded: older version directories are dropped, but the live one never is
+# Deployment boundary: this checkout, the workspace root, .quant-current,
+# .quant-releases and the component cache must be owned by the installer and
+# mounted read-only for task users. Only issue-context and task directories
+# should be writable by those users. Mode bits cannot isolate a shared UID.
 set -euo pipefail
 
 WORKSPACES_DIR="${1:?workspaces-dir}"
 HARNESS_ROOT="${2:?harness-root}"
 
+# Serialize setup, including component cache changes. Keep the advisory
+# lock across exec so killing the setup process releases it automatically.
+if [[ ${3:-} != --locked ]]; then
+  exec python3 -I - "$0" "$WORKSPACES_DIR" "$HARNESS_ROOT" "$BASH" <<'LOCK'
+import fcntl, os, sys
+from pathlib import Path
+
+script, root, source, bash = sys.argv[1:]
+ws = Path(root).absolute()
+ws.mkdir(parents=True, exist_ok=True)
+if ws.is_symlink() or ws.stat().st_mode & 0o022 or ws.stat().st_uid != os.geteuid():
+    sys.exit("unsafe workspace owner, permissions or symlink")
+if any(c in str(ws) for c in ("\n", "\r", "'")):
+    sys.exit("unsafe workspace path")
+fd = os.open(ws / ".quant-assembly.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+os.set_inheritable(fd, True)
+for name in ("harness", "harness/.versions", ".quant-releases", "claude-config", "scripts"):
+    path = ws / name
+    if path.is_symlink() or (path.exists() and (not path.is_dir()
+            or path.stat().st_uid != os.geteuid() or path.stat().st_mode & 0o022)):
+        sys.exit(f"unsafe assembly directory: {path}")
+versions = ws / "harness/.versions"
+if versions.exists() and any(p.is_symlink() or not p.is_dir()
+        or p.stat().st_uid != os.geteuid() or p.stat().st_mode & 0o022
+        for p in versions.iterdir()):
+    sys.exit("unsafe component version directory")
+os.execv(bash, [bash, script, str(ws), source, "--locked"])
+LOCK
+fi
+
+umask 022
 COMPONENTS_FILE="${HARNESS_ROOT}/harness/daemon/_COMPONENTS"
 COMPONENTS_ROOT="${WORKSPACES_DIR}/harness"
-PLUGINS_CONF="${WORKSPACES_DIR}/plugins.conf"
-COMPONENTS_STATUS="${WORKSPACES_DIR}/harness-components.json"
-CLAUDE_MD_SRC="${HARNESS_ROOT}/harness/daemon/CLAUDE.md"
-CLAUDE_MD_DST="${WORKSPACES_DIR}/claude-config/CLAUDE.md"
-SETTINGS_SRC="${HARNESS_ROOT}/harness/daemon/settings.json"
-SETTINGS_DST="${WORKSPACES_DIR}/claude-config/settings.json"
-ENV_SRC="${HARNESS_ROOT}/harness/daemon/env"
-ENV_DST="${WORKSPACES_DIR}/harness-env.sh"
+mkdir -p "$WORKSPACES_DIR/.quant-releases"
+STAGE="$(mktemp -d "$WORKSPACES_DIR/.quant-releases/release.XXXXXXXX")"
+trap 'if [[ ! "$STAGE" -ef "$WORKSPACES_DIR/.quant-current" ]]; then chmod -R u+w "$STAGE" && rm -rf "$STAGE"; fi' EXIT
+PLUGINS_CONF="$STAGE/plugins.conf"
+COMPONENTS_STATUS="$STAGE/harness-components.json"
 
-# Quant platform additions: the issue-context memory, the mention gate and the
-# workflow-completeness gate. bin/ and hooks/ land at the workspaces root so a
-# hook can resolve its sibling tools by path, independent of $HOME or cwd.
-BIN_SRC="${HARNESS_ROOT}/bin"
-BIN_DST="${WORKSPACES_DIR}/bin"
-HOOKS_SRC="${HARNESS_ROOT}/hooks"
-HOOKS_DST="${WORKSPACES_DIR}/hooks"
-SCHEMAS_SRC="${HARNESS_ROOT}/schemas"
-SCHEMAS_DST="${WORKSPACES_DIR}/schemas"
-# Harness v2: the prompt tiers, the trace writer, the executable gates and
-# their normative spec. Prompts are repo-side review artefacts that sync-agents
-# pushes; tools/gates/rules land here so a run can execute the gates from its
-# own workspaces root without reaching back into the harness clone.
-PROMPTS_SRC="${HARNESS_ROOT}/prompts"
-PROMPTS_DST="${WORKSPACES_DIR}/prompts"
-TOOLS_SRC="${HARNESS_ROOT}/tools"
-TOOLS_DST="${WORKSPACES_DIR}/tools"
-GATES_SRC="${HARNESS_ROOT}/gates"
-GATES_DST="${WORKSPACES_DIR}/gates"
-RULES_SRC="${HARNESS_ROOT}/rules"
-AGENTS_SRC="${HARNESS_ROOT}/agents"
-RULES_DST="${WORKSPACES_DIR}/rules"
-# templates/ is a runtime contract, not a repo document: prompts point at
-# $HARNESS_ROOT/templates/issue-description.md and Plan reads the section names
-# from it. A pointer that resolves to nothing is the QUANT-18 shape — the agent
-# does not stop, it invents.
-TEMPLATES_SRC="${HARNESS_ROOT}/templates"
-TEMPLATES_DST="${WORKSPACES_DIR}/templates"
-DQC_SRC="${HARNESS_ROOT}/dqc"
-# Nest under dqc-lib/dqc so it cannot collide with $QUANT_DATA_ROOT/dqc if
-# QUANT_DATA_ROOT points at $WORKSPACES_DIR, while keeping `dqc` importable.
-DQC_DST="${WORKSPACES_DIR}/dqc-lib/dqc"
-QUANT_ENV_DST="${WORKSPACES_DIR}/quant-context.env"
-
-# How many older version directories to keep per component, in addition to the
-# live one. Retention is by directory mtime, newest first. Not an environment
-# variable: the daemon's setup contract is fixed, and each team owns this script
-# copy and can edit the number directly.
 keep_versions=3
 
 log() { printf '[harness] %s\n' "$*" >&2; }
@@ -82,31 +77,44 @@ warn() { printf '[harness] warn: %s\n' "$*" >&2; }
 
 mkdir -p "$COMPONENTS_ROOT"
 
-# resolve_sha prints the commit SHA for ref. It mirrors the daemon's
-# harness.ResolveSHA: first field of the first ls-remote data line, with the
-# same "no --refs" invocation so branch and tag behavior match. For an
-# annotated tag that is the tag-object SHA; it is only a directory name and is
-# self-consistent across runs.
+# Prefer a peeled tag. A checkout must match the resolved commit, including
+# when a remote branch moves between ls-remote and clone.
 resolve_sha() {
   local repo="$1" ref="$2"
-  git ls-remote "$repo" "$ref" 2>/dev/null \
-    | awk 'NF >= 2 && $1 !~ /^#/ { print $1; exit }'
+  git ls-remote "$repo" "$ref" "$ref^{}" 2>/dev/null \
+    | awk 'NF >= 2 && $1 !~ /^#/ { if (!id || $2 ~ /\^\{\}$/) id=$1 } END { print id }'
 }
 
 # clone_version does a shallow clone into .versions/<name>/<sha>/. The clone
 # runs into a temporary sibling first so a partial clone is never visible at
 # the final path. Callers check for an existing checkout before calling.
 clone_version() {
-  local name="$1" repo="$2" ref="$3" sha="$4"
-  local dest="${COMPONENTS_ROOT}/.versions/${name}/${sha}"
+  local name="$1" repo="$2" ref="$3" sha="$4" version="$5"
+  local dest="${COMPONENTS_ROOT}/.versions/${name}/$version"
   local tmp="${dest}.tmp"
-  rm -rf "$tmp"
-  mkdir -p "$(dirname "$dest")"
+  # The caller has already rejected this cache entry. An interrupted build
+  # can leave a checkout without its completion marker. Protect the live one.
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    if [[ -L "$dest" || "$dest" -ef "$COMPONENTS_ROOT/$name" ]]; then
+      return 1
+    fi
+    rm -rf "$dest" || return 1
+  fi
+  rm -rf "$tmp" || return 1
+  mkdir -p "$(dirname "$dest")" || return 1
   if ! git clone --depth 1 --branch "$ref" "$repo" "$tmp" >/dev/null 2>&1; then
     rm -rf "$tmp"
     return 1
   fi
-  rm -rf "$dest"
+  if [[ "$(git -C "$tmp" rev-parse HEAD)" != "$sha" ]]; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  # A rebuild at the same SHA must never remove an active checkout.
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    rm -rf "$tmp"
+    return 1
+  fi
   mv "$tmp" "$dest"
 }
 
@@ -132,7 +140,8 @@ switch_link() {
 atomic_write() {
   local path="$1"
   mkdir -p "$(dirname "$path")"
-  local tmp="${path}.tmp"
+  local tmp
+  tmp="$(mktemp "$path.XXXXXXXX")"
   cat > "$tmp"
   mv -f "$tmp" "$path"
 }
@@ -194,38 +203,20 @@ prune_old_versions() {
     return 0
   fi
 
-  local name_dir name live entry sha kept
-  for name_dir in "$vroot"/*/; do
-    if [[ ! -d "$name_dir" ]]; then
-      continue
-    fi
-    name="$(basename "$name_dir")"
-    live=""
-    if [[ -L "${COMPONENTS_ROOT}/${name}" ]]; then
-      live="$(basename "$(readlink "${COMPONENTS_ROOT}/${name}")")"
-    fi
-
-    kept=0
-    # Newest first. ls -t orders by the full mtime timespec, so two clones in
-    # the same second still order correctly. The live target and *.tmp are
-    # skipped rather than counted against the budget.
-    while IFS= read -r entry; do
-      if [[ -z "$entry" ]]; then
+  python3 -I - "$vroot" "$keep_versions" <<'PRUNE'
+import re, shutil, sys
+from pathlib import Path
+versions, keep = Path(sys.argv[1]), int(sys.argv[2])
+for directory in versions.iterdir():
+    if directory.is_symlink() or not directory.is_dir():
         continue
-      fi
-      entry="${entry%/}"
-      sha="$(basename "$entry")"
-      if [[ "$sha" == "$live" || "$sha" == *.tmp ]]; then
-        continue
-      fi
-      if (( kept < keep_versions )); then
-        kept=$((kept + 1))
-        continue
-      fi
-      rm -rf "$entry"
-      log "pruned component ${name} at ${sha}"
-    done < <(ls -1dt "${name_dir}"*/ 2>/dev/null)
-  done
+    live = (versions.parent / directory.name).resolve()
+    entries = (p for p in directory.iterdir() if not p.is_symlink() and p.is_dir()
+               and re.fullmatch(r"[0-9a-f]{40,64}(?:\.[0-9a-f]{64})?", p.name)
+               and p.resolve() != live)
+    for old in sorted(entries, key=lambda p: p.stat().st_mtime_ns, reverse=True)[keep:]:
+        shutil.rmtree(old)
+PRUNE
 }
 
 PLUGIN_DIRS=()
@@ -241,6 +232,10 @@ if [[ ! -f "$ROW_PARSER" ]]; then
   exit 1
 fi
 
+if [[ -L "$COMPONENTS_FILE" || -L "$ROW_PARSER" ]]; then
+  echo "unsafe component configuration" >&2
+  exit 1
+fi
 if [[ -f "$COMPONENTS_FILE" ]]; then
   # Read the parse first and honour its exit status. `while … done < <(parser)`
   # swallows a non-zero exit: the loop just sees EOF and finishes cleanly, so a
@@ -253,21 +248,39 @@ if [[ -f "$COMPONENTS_FILE" ]]; then
     echo "daemon-harness: _COMPONENTS has a malformed row; refusing to assemble a partial component set" >&2
     exit 1
   fi
-  while IFS=$'\t' read -r name repo ref plugin_subpath build_cmd || [[ -n "$name" ]]; do
+  while IFS= read -r row; do
+    # Bash collapses adjacent IFS whitespace. Split exactly four tabs,
+    # preserving the empty plugin field and any tabs in the command.
+    name=${row%%$'\t'*}; row=${row#*$'\t'}
+    repo=${row%%$'\t'*}; row=${row#*$'\t'}
+    ref=${row%%$'\t'*}; row=${row#*$'\t'}
+    plugin_subpath=${row%%$'\t'*}; build_cmd=${row#*$'\t'}
     [[ -z "${name// /}" ]] && continue
-    if ! sha="$(resolve_sha "$repo" "$ref")" || [[ -z "$sha" ]]; then
-      warn "component ${name}: cannot resolve ${repo}@${ref}; skipping"
-      record_component "$name" "" "degraded" "cannot resolve ${repo}@${ref}" ""
+    if ! sha="$(resolve_sha "$repo" "$ref")" || [[ ! "$sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+      warn "component ${name}: cannot resolve component ref; skipping"
+      record_component "$name" "" "degraded" "cannot resolve component ref" ""
       continue
     fi
 
-    dest="${COMPONENTS_ROOT}/.versions/${name}/${sha}"
-    if [[ -d "${dest}/.git" ]]; then
+    version="$sha"
+    dest="${COMPONENTS_ROOT}/.versions/${name}/$version"
+    # Include the build recipe in the cache key for nonempty recipes.
+    if [[ -n "$build_cmd" || ( "$dest" -ef "$COMPONENTS_ROOT/$name" && ! -f "$dest/.git/quant-built" ) ]]; then
+      version="$sha.$(printf '%s' "$build_cmd" | python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+      dest="${COMPONENTS_ROOT}/.versions/${name}/$version"
+    fi
+    if [[ -L "$dest" || -L "$dest/.git" || -L "$dest/.git/quant-built" ]]; then
+      echo "unsafe component symlink: $dest" >&2
+      exit 1
+    fi
+    if [[ -d "$dest/.git" && -f "$dest/.git/quant-built" ]] &&
+       [[ "$(git -C "$dest" rev-parse HEAD)" == "$sha" ]] &&
+       [[ "$(cat "$dest/.git/quant-built")" == "$build_cmd" ]]; then
       # Already assembled at this commit: skip clone and build entirely.
       # This is the idempotent no-op path.
       :
     else
-      if ! clone_version "$name" "$repo" "$ref" "$sha"; then
+      if ! clone_version "$name" "$repo" "$ref" "$sha" "$version"; then
         warn "component ${name}: clone failed; skipping"
         record_component "$name" "$sha" "degraded" "clone failed" ""
         continue
@@ -285,15 +298,21 @@ if [[ -f "$COMPONENTS_FILE" ]]; then
           continue
         fi
       fi
+      [[ -d "$dest/.git" && ! -L "$dest/.git" && ! -L "$dest/.git/quant-built" ]] || exit 1
+      printf '%s' "$build_cmd" > "$dest/.git/quant-built"
     fi
 
     # Re-assert the live link even on the skip path so a crash between clone
     # and link is healed on the next run.
-    switch_link "${COMPONENTS_ROOT}/${name}" ".versions/${name}/${sha}/"
+    switch_link "${COMPONENTS_ROOT}/${name}" ".versions/${name}/$version/"
 
     if [[ -n "$plugin_subpath" ]]; then
       plugin_path="${COMPONENTS_ROOT}/${name}/${plugin_subpath}"
-      if [[ -d "$plugin_path" ]]; then
+      if [[ -d "$plugin_path" ]] && python3 -I -c '
+from pathlib import Path
+import sys
+sys.exit(0 if Path(sys.argv[1]).resolve().is_relative_to(Path(sys.argv[2]).resolve()) else 1)
+' "$plugin_path" "$dest"; then
         PLUGIN_DIRS+=("$plugin_path")
       else
         warn "component ${name}: plugin subpath ${plugin_subpath} missing; skipping"
@@ -334,215 +353,154 @@ write_component_statuses
   done
 } | atomic_write "$PLUGINS_CONF"
 
-if [[ -f "$CLAUDE_MD_SRC" ]]; then
-  atomic_write "$CLAUDE_MD_DST" < "$CLAUDE_MD_SRC"
-fi
+# Stage all executable trees and generated configuration together. Cron
+# must use the operator-owned checkout, never the agent-facing trampolines.
+python3 -I - "$HARNESS_ROOT" "$WORKSPACES_DIR" "$STAGE" <<'PUBLISH'
+import json, os, shlex, shutil, sys, tempfile
+from pathlib import Path
 
-# Quant platform tooling: copy the issue-context memory, the mention gate and
-# the workflow gate to stable absolute paths under the workspaces root. Copy
-# rather than symlink so a harness update cannot pull the rug out from under a
-# run that is mid-flight, and so the paths a hook resolves stay valid across
-# a component SHA switch.
-if [[ -d "$BIN_SRC" ]]; then
-  mkdir -p "$BIN_DST"
-  # -R keeps the trampolines' exec bits. Files are replaced in place; a file
-  # being read while we write it is the reader's problem for the one copy that
-  # changes, which is why the trampolines are thin and the logic lives beside
-  # them rather than inside a file that grows.
-  cp -R "$BIN_SRC/." "$BIN_DST/"
-  # Each trampoline is named and required. `chmod … || die "trampoline chmod failed — a renamed or missing bin/ entry must not report success"` used
-  # to swallow a rename or an omission: assembly still reported success while
-  # `hooks/guard-mention.sh` could no longer spawn `../bin/mention`, and only
-  # the post-copy check in verify.sh (which runs in CI, not in production)
-  # would have noticed.
-  for _t in ctx mention post-comment orch-reconcile plan-intake \
-            gate-bypass prod-approve third-party-review mc \
-            dqc-dispatch dqc-refetch; do
-    if [[ ! -f "${BIN_DST}/${_t}" ]]; then
-      echo "daemon-harness: bin trampoline missing: ${_t}" >&2
-      exit 1
-    fi
-    chmod +x "${BIN_DST}/${_t}"
-  done
-fi
+source, ws, stage = map(Path, sys.argv[1:])
+trees = ("bin", "hooks", "schemas", "prompts", "tools", "gates", "rules", "templates", "agents")
+manifest = list(trees) + ["dqc-lib", "scripts/sync-agents.py", "plugins.conf",
+    "harness-components.json", "claude-config/CLAUDE.md", "claude-config/settings.json",
+    "harness-env.sh", "quant-context.env"]
+current = ws / ".quant-current"
+# A dangling link is replaceable, but never follow an existing release
+# outside the installation. Leave the old pointer in place until commit.
+if current.exists():
+    if not current.is_symlink():
+        sys.exit("occupied current release pointer")
+    if current.resolve().parent != stage.parent.resolve() or not current.is_dir():
+        sys.exit("invalid current release pointer")
+for name in manifest:
+    dest = ws / name
+    if dest.is_symlink() and os.readlink(dest) != str(current / name):
+        sys.exit(f"unsafe destination: {dest}")
 
-# The two hooks are a hard prerequisite for writing settings.json, not a
-# best-effort extra. They used to be copied inside `if [[ -d "$HOOKS_SRC" ]]`
-# with the chmod error swallowed, while settings.json a few lines below was
-# written unconditionally pointing at $HOOKS_DST/guard-mention.sh and
-# $HOOKS_DST/require-context.sh. A run could then start with both enforcement
-# hooks dark — the mention gate and the workflow-completeness gate — while
-# assembly reported "assembly complete".
-if [[ ! -d "$HOOKS_SRC" ]]; then
-  echo "daemon-harness: required tree missing: $HOOKS_SRC" >&2
-  exit 1
-fi
-mkdir -p "$HOOKS_DST"
-cp -R "$HOOKS_SRC/." "$HOOKS_DST/"
-for _h in guard-mention.sh require-context.sh guard-command.py; do
-  if [[ ! -f "${HOOKS_DST}/${_h}" ]]; then
-    echo "daemon-harness: required hook missing: ${_h}" >&2
-    exit 1
-  fi
-  chmod +x "${HOOKS_DST}/${_h}"
-done
+for name in (*trees, "dqc"):
+    src = source / name
+    if src.is_symlink() or any(p.is_symlink() for p in src.rglob("*")):
+        sys.exit(f"symlink in executable source tree: {name}")
+    shutil.copytree(src, stage / ("dqc-lib/dqc" if name == "dqc" else name),
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+for role in (stage / "agents").iterdir():
+    if role.is_dir():
+        for required in ("agent.yaml", "contract.yaml", "instructions.md"):
+            if not (role / required).is_file():
+                sys.exit(f"incomplete agent: {role.name}/{required}")
+for name in ("scripts/sync-agents.py", "claude-config/CLAUDE.md", "harness-env.sh"):
+    src = source / {"harness-env.sh": "harness/daemon/env",
+                    "claude-config/CLAUDE.md": "harness/daemon/CLAUDE.md"}.get(name, name)
+    if src.is_symlink():
+        sys.exit(f"linked source: {src}")
+    (stage / name).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, stage / name)
+for name in ("ctx", "mention", "post-comment", "orch-reconcile", "plan-intake",
+             "gate-bypass", "prod-approve", "third-party-review", "mc",
+             "acceptance-verdict", "dqc-dispatch", "dqc-refetch"):
+    (stage / "bin" / name).chmod(0o755)
+for name in ("guard-mention.sh", "require-context.sh", "guard-command.py"):
+    (stage / "hooks" / name).chmod(0o755)
+for path in [stage / "tools/trace_writer.py", *(stage / "gates").glob("*.py")]:
+    path.chmod(0o755)
 
-if [[ -d "$SCHEMAS_SRC" ]]; then
-  mkdir -p "$SCHEMAS_DST"
-  cp -R "$SCHEMAS_SRC/." "$SCHEMAS_DST/"
-fi
+settings_path = source / "harness/daemon/settings.json"
+if settings_path.is_symlink():
+    sys.exit("linked settings")
+settings = json.loads(settings_path.read_text())
+for groups in settings["hooks"].values():
+    for group in groups:
+        for hook in group["hooks"]:
+            hook["command"] = hook["command"].replace("@HOOKS_DIR@", shlex.quote(str(ws / "hooks")))
+(stage / "claude-config/settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+paths = dict(CONTEXT_DIR="issue-context", BIN="bin", HOOKS="hooks",
+             SCHEMA="schemas/issue-context.schema.json", TOOLS="tools", GATE="gates",
+             PROMPTS="prompts", RULES="rules", TEMPLATES="templates")
+candidate = os.environ.get("MULTICA_BIN") or shutil.which("multica")
+cli = ""
+if candidate:
+    try:
+        binary = Path(candidate).resolve(strict=True)
+        if (not binary.is_file() or not os.access(binary, os.X_OK)
+                or binary.stat().st_mode & 0o022 or ws.resolve() in binary.parents
+                or any(c in str(binary) for c in ("'", "\n", "\r"))):
+            raise ValueError("unsafe executable")
+        cli = str(binary)
+    except (OSError, RuntimeError, ValueError):
+        print("[harness] warn: MULTICA_BIN rejected, expected a trusted executable "
+              "outside the workspace", file=sys.stderr)
+if not cli:
+    print("[harness] WARNING: MULTICA_BIN unavailable. Managed Multica operations "
+          "will fail until a trusted CLI is installed and setup reruns.", file=sys.stderr)
+with (stage / "quant-context.env").open("w") as out:
+    for key, path in paths.items():
+        print(f"QUANT_{key}='{ws / path}'", file=out)
+    print(f"MULTICA_BIN='{cli}'", file=out)
 
-# Harness v2: prompt tiers, the trace writer, the executable gates and their
-# spec. Same copy-not-symlink rule as bin/ — a harness update must not pull the
-# rug out from under a run that is mid-flight. __pycache__ is dropped rather
-# than shipped: a stale .pyc beside a newer .py is a debugging tax, and the
-# gates are small enough to re-import cold.
-#
-# `required` is not decoration. A missing `gates/`, `tools/`, `prompts/`,
-# `rules/` or `templates/` tree used to return success and leave a workspace
-# with no gates at all — the QUANT-18 shape the comment below names, where the
-# agent does not stop, it invents. These trees are runtime contracts; their
-# absence is a failed assembly.
-copy_tree() {
-  local src="$1" dst="$2" required="${3:-1}"
-  if [[ ! -d "$src" ]]; then
-    if [[ "$required" == "1" ]]; then
-      echo "daemon-harness: required tree missing: $src" >&2
-      return 1
-    fi
-    return 0
-  fi
-  local stage="${dst}.new.$$"
-  rm -rf "$stage"
-  mkdir -p "$stage"
-  cp -R "$src/." "$stage/"
-  find "$stage" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
-  # Swap rather than overwrite in place. `cp -R` truncates each destination
-  # file before writing it, so a run importing mid-copy can read half a gate —
-  # the opposite of the "cannot pull the rug out from under a run" guarantee.
-  # It also never prunes: a gate renamed upstream stayed in the assembled tree
-  # and was still imported by G11/G12, which then reported owners the current
-  # prompt no longer cites. Staging and swapping fixes both.
-  local old="${dst}.old.$$"
-  rm -rf "$old"
-  [[ -e "$dst" ]] && mv "$dst" "$old"
-  mv "$stage" "$dst"
-  rm -rf "$old"
-}
-copy_tree "$PROMPTS_SRC" "$PROMPTS_DST"
-copy_tree "$TOOLS_SRC" "$TOOLS_DST"
-copy_tree "$GATES_SRC" "$GATES_DST"
-copy_tree "$RULES_SRC" "$RULES_DST"
-copy_tree "$TEMPLATES_SRC" "$TEMPLATES_DST"
-mkdir -p "${WORKSPACES_DIR}/dqc-lib"
-# Cron runs outside the Multica agent sandbox and must invoke ${HARNESS_ROOT}/bin/dqc-dispatch
-# directly (not the agent-writable copy under $WORKSPACES_DIR).
-copy_tree "$DQC_SRC" "$DQC_DST"
+# Never edit a published release. Preserve execute bits, remove all writes.
+for path in stage.rglob("*"):
+    path.chmod(0o555 if path.is_dir() or path.stat().st_mode & 0o111 else 0o444)
+stage.chmod(0o555)
 
-# The template reader. `gates/contract.py` and the four prompt-wiring gates
-# (G11, G12, G21, G22) load `scripts/sync-agents.py` at runtime by path, and
-# `_prefix.core.md` tells every role to run `contract.py --phase pre` before it
-# starts. Without this file that call dies with `template reader failed` and no
-# run can begin. Only this one script: copying all of `scripts/` would drag
-# `verify.sh` into the runtime root.
-mkdir -p "${WORKSPACES_DIR}/scripts"
-if [[ ! -f "${HARNESS_ROOT}/scripts/sync-agents.py" ]]; then
-  echo "daemon-harness: required file missing: ${HARNESS_ROOT}/scripts/sync-agents.py" >&2
-  exit 1
-fi
-cp "${HARNESS_ROOT}/scripts/sync-agents.py" "${WORKSPACES_DIR}/scripts/sync-agents.py"
+def inventory(root):
+    return {p.relative_to(root): (p.lstat().st_mode, p.read_bytes() if p.is_file() else None)
+            for p in root.rglob("*") if "__pycache__" not in p.parts}
 
-# `gates/contract.py` resolves agents/<name>/contract.yaml relative to the
-# gate's parent, so the contracts have to travel with the gates — and so do
-# `agent.yaml` and `instructions.md`.
-#
-# The earlier note here called those two "templates for sync-agents.py to push,
-# not runtime state". That was the bug, not the rule. `gates/_lib.iter_agent_dirs()`
-# only returns a directory holding an `agent.yaml`, and `assemble_prompt()` reads
-# `instructions.md` on top of it. With only contract.yaml shipped, those gates
-# saw zero roles: G21 reported success while measuring 0B of prompt, G22
-# reported "0 role(s), every contract present and called", and G11 reported
-# every owner as having no prompt. Four gates were measuring the wrong tree and
-# calling it a pass. They are runtime state, so they ship.
-if [ -d "${AGENTS_SRC}" ]; then
-  mkdir -p "${WORKSPACES_DIR}/agents"
-  for _c in "${AGENTS_SRC}"/*/contract.yaml; do
-    [ -e "$_c" ] || continue
-    _role="$(basename "$(dirname "$_c")")"
-    mkdir -p "${WORKSPACES_DIR}/agents/${_role}"
-    cp "$_c" "${WORKSPACES_DIR}/agents/${_role}/contract.yaml"
-    for _t in agent.yaml instructions.md; do
-      if [ -f "${AGENTS_SRC}/${_role}/${_t}" ]; then
-        cp "${AGENTS_SRC}/${_role}/${_t}" "${WORKSPACES_DIR}/agents/${_role}/${_t}"
-      fi
-    done
-  done
-fi
-chmod +x "$TOOLS_DST"/trace_writer.py "$GATES_DST"/*.py || true
-if [[ ! -x "$TOOLS_DST/trace_writer.py" ]]; then
-  echo "daemon-harness: tools/trace_writer.py is not executable in the assembled root" >&2
-  exit 1
-fi
+def discard(root):
+    root.chmod(0o700)
+    for folder in root.rglob("*"):
+        if folder.is_dir() and not folder.is_symlink():
+            folder.chmod(0o700)
+    shutil.rmtree(root)
 
-# quant-context.env is the single place a tool learns where the issue contexts
-# live and which multica binary to call. Written at assembly time so a tool
-# never has to guess $HOME or depend on PATH being set for a hook.
-{
-  echo "# Generated by harness setup. Do not edit; re-run setup.sh instead."
-  echo "QUANT_CONTEXT_DIR='${WORKSPACES_DIR}/issue-context'"
-  echo "QUANT_BIN='${BIN_DST}'"
-  echo "QUANT_HOOKS='${HOOKS_DST}'"
-  echo "QUANT_SCHEMA='${SCHEMAS_DST}/issue-context.schema.json'"
-  echo "QUANT_TOOLS='${TOOLS_DST}'"
-  echo "QUANT_GATE='${GATES_DST}'"
-  echo "QUANT_PROMPTS='${PROMPTS_DST}'"
-  echo "QUANT_RULES='${RULES_DST}'"
-  echo "QUANT_TEMPLATES='${TEMPLATES_DST}'"
-  # Which multica binary answers "who am I". This line used to be written only
-  # when `multica` happened to be on the PATH of whatever ran setup — the very
-  # assumption the comment above says this file exists to avoid. A minimal-PATH
-  # daemon assembled successfully and silently disabled the human-proxy verbs:
-  # `bin/mc.py:identity_binary()` treats a missing entry as a refusal and has
-  # no fallback. Look harder, and say so loudly when the lookup misses rather
-  # than omitting the line and leaving the next tool to fail mysteriously.
-  _mc_bin="${MULTICA_BIN:-}"
-  if [[ -z "$_mc_bin" ]]; then
-    _mc_bin="$(command -v multica 2>/dev/null || true)"
-  fi
-  if [[ -n "$_mc_bin" && -x "$_mc_bin" ]]; then
-    echo "MULTICA_BIN='${_mc_bin}'"
-  else
-    echo "MULTICA_BIN=''"
-    echo "daemon-harness: no multica binary found (looked at \$MULTICA_BIN and PATH) —" >&2
-    echo "  the human-proxy verbs (issue-create without --parent, gate-bypass's" >&2
-    echo "  identity check) will refuse until this file names one." >&2
-  fi
-} | atomic_write "$QUANT_ENV_DST"
+# Only the first migration from legacy copies needs per-path changes.
+# Preserve those originals for rollback. All later upgrades use one replace.
+with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
+    undo = []
+    backup = None
+    try:
+        for name in manifest:
+            dest = ws / name
+            if dest.is_symlink():
+                continue
+            dest.parent.mkdir(exist_ok=True)
+            old = None
+            if dest.exists():
+                if backup is None:
+                    backup = Path(tempfile.mkdtemp(prefix="legacy.", dir=stage.parent))
+                old = backup / name
+                old.parent.mkdir(parents=True, exist_ok=True)
+                dest.rename(old)
+            undo.append((dest, old))
+            dest.symlink_to(current / name)
+        if (current.is_dir() and not any(p.is_symlink() for p in current.rglob("*"))
+                and inventory(stage) == inventory(current)):
+            discard(stage)
+        else:
+            pointer = Path(tmp) / "current"
+            pointer.symlink_to(stage)
+            os.replace(pointer, current)
+    except BaseException:
+        for dest, old in reversed(undo):
+            dest.unlink(missing_ok=True)
+            if old:
+                old.rename(dest)
+        raise
 
-# settings.json lands beside CLAUDE.md because the daemon points
-# CLAUDE_CONFIG_DIR at this directory, so Claude reads both from here.
-# The hook paths are substituted here rather than left as ${CLAUDE_CONFIG_DIR}
-# expansions: a hook command runs under sh -c and would expand that, but an
-# absolute path is one less thing to get wrong when the daemon's environment
-# differs from ours. @HOOKS_DIR@ is the only token in the template.
-if [[ -f "$SETTINGS_SRC" ]]; then
-  # Render through python, not `sed`. The path is spliced into a JSON string
-  # literal, and `sed` interprets `&`, `|` and `\` in its replacement while
-  # doing nothing about `"` — a workspaces root containing any of those gave a
-  # wrong hook path or outright invalid JSON, and Claude drops a settings file
-  # it cannot parse, silently unwiring both hooks. `json.loads` on the result
-  # is the check: refuse to write a settings file that is not valid JSON.
-  python3 -I - "$SETTINGS_SRC" "$HOOKS_DST" <<'PY' | atomic_write "$SETTINGS_DST"
-import json, sys
-src, hooks = sys.argv[1], sys.argv[2]
-text = open(src, encoding="utf-8").read().replace("@HOOKS_DIR@", hooks)
-json.loads(text)  # raises rather than writing a settings file Claude will drop
-sys.stdout.write(text)
-PY
-fi
-
-if [[ -f "$ENV_SRC" ]]; then
-  atomic_write "$ENV_DST" < "$ENV_SRC"
-fi
-
-log "assembly complete: ${#PLUGIN_DIRS[@]} plugin dir(s) -> ${PLUGINS_CONF}"
+# Cleanup runs only after successful publication, under the assembly lock.
+# Never roll back a committed pointer on a cleanup failure.
+keep_releases = 3  # current plus the two most recent inactive releases
+try:
+    if backup is not None:
+        discard(backup)
+    live = current.resolve(strict=True)
+    inactive = [p for p in stage.parent.glob("release.*")
+                if not p.is_symlink() and p.is_dir() and not p.samefile(live)]
+    inactive.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    for stale in inactive[keep_releases - 1:]:
+        discard(stale)
+except OSError as exc:
+    print(f"[harness] warn: release cleanup failed: {exc}", file=sys.stderr)
+PUBLISH
+trap - EXIT
+log "assembly complete: ${#PLUGIN_DIRS[@]} plugin dir(s)"

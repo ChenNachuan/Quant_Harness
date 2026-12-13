@@ -352,11 +352,15 @@ def run_json(cmd: list[str]) -> tuple[int, object]:
         return proc.returncode, None
     text = (proc.stdout or "").strip()
     if not text:
+        if "--output" in cmd or "--json" in cmd:
+            raise ReconcileError("empty JSON response")
         return 0, None
     try:
         return 0, json.loads(text)
-    except json.JSONDecodeError:
-        return proc.returncode, None
+    except json.JSONDecodeError as exc:
+        if "--output" in cmd or "--json" in cmd:
+            raise ReconcileError("malformed JSON response") from exc
+        return 0, None
 
 
 def collect_pages(fetch, page_size: int = PAGE_SIZE) -> list[dict]:
@@ -381,7 +385,10 @@ def collect_pages(fetch, page_size: int = PAGE_SIZE) -> list[dict]:
             batch, has_more = got
         else:
             batch, has_more = got, None
+        if has_more is not None and type(has_more) is not bool:
+            raise ReconcileError("invalid has_more in issue list")
         batch = list(batch or [])
+        before = len(seen)
         for r in batch:
             key = str(r.get("id") or r.get("identifier") or r.get("key") or id(r))
             if key in seen:
@@ -392,6 +399,8 @@ def collect_pages(fetch, page_size: int = PAGE_SIZE) -> list[dict]:
             return rows
         if has_more is not True and len(batch) < page_size:
             return rows
+        if len(seen) == before:
+            raise ReconcileError("issue pagination stopped making progress")
         offset += page_size
 
 
@@ -410,12 +419,10 @@ def list_issues(status: str) -> list[dict]:
             # page raises even when earlier pages already returned rows.
             raise ReconcileError(
                 f"issue list --status {status} offset {offset} failed rc={rc}")
-        if data is None:
-            return [], False
-        if isinstance(data, dict):
-            rows = list(data.get("issues") or [])
-            return rows, data.get("has_more")
-        return list(data or []), None
+        rows = data.get("issues") if isinstance(data, dict) else data
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and r.get("id") for r in rows):
+            raise ReconcileError("malformed issue list")
+        return rows, data.get("has_more") if isinstance(data, dict) else None
 
     return collect_pages(fetch)
 
@@ -426,15 +433,15 @@ def get_metadata(issue_id: str) -> dict:
     if rc != 0:
         raise ReconcileError(f"metadata list {issue_id} failed rc={rc}")
     if isinstance(data, dict):
-        rows = data.get("metadata") or data.get("items") or []
+        rows = data.get("metadata", data.get("items"))
+        if not isinstance(rows, (list, dict)):
+            raise ReconcileError("malformed metadata list")
         if isinstance(rows, dict):
             return {str(k): (v.get("value") if isinstance(v, dict) else v) for k, v in rows.items()}
-        return {
-            str(r.get("key")): r.get("value")
-            for r in rows
-            if isinstance(r, dict) and r.get("key")
-        }
-    return {}
+        if any(not isinstance(r, dict) or not r.get("key") or "value" not in r for r in rows):
+            raise ReconcileError("malformed metadata row")
+        return {str(r["key"]): r["value"] for r in rows}
+    raise ReconcileError("malformed metadata response")
 
 
 def set_metadata(issue_id: str, key: str, value: str) -> None:
@@ -484,7 +491,7 @@ def _post_comment_path() -> str | None:
 
 def add_comment(issue_id: str, body: str, *, terminal: bool = False,
                 action: str = "updated", agent: str = "orchestrator",
-                summary: str = "") -> bool:
+                summary: str = "", require_dispatch: bool = False) -> bool:
     """Post a comment through the one sanctioned path. True when it landed.
 
     This used to shell `multica issue comment add` directly, which made it the
@@ -494,6 +501,7 @@ def add_comment(issue_id: str, body: str, *, terminal: bool = False,
 
     Failure here must never abort the reconcile — but the caller gets the
     truth: a comment that did not land is not the same as one that did.
+    With require_dispatch, also require an acknowledged invocation.
     """
     pc = _post_comment_path()
     if not pc:
@@ -515,7 +523,17 @@ def add_comment(issue_id: str, body: str, *, terminal: bool = False,
             cmd += ["--summary", summary]
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=_MULTICA_TIMEOUT, check=False)
-        ok = proc.returncode == 0
+        ok = proc.returncode in (0, 3)
+        if proc.returncode == 3:
+            # The server already accepted the post. A local logging failure
+            # must not cause a duplicate. Dispatch also needs a live mention.
+            status = (proc.stdout or "").splitlines()
+            unconfirmed = ("dispatch=unconfirmed" in status
+                           or (require_dispatch and "dispatch=confirmed" not in status))
+            detail = "dispatch unconfirmed" if unconfirmed else "bookkeeping degraded"
+            print(f"warning: comment posted on {issue_id}, {detail}", file=sys.stderr)
+            if require_dispatch and unconfirmed:
+                ok = False
     except (OSError, subprocess.TimeoutExpired):
         ok = False
     finally:
@@ -680,8 +698,7 @@ def dispatch_finalize(iid: str, sha: str, metadata: dict, reason: str,
             set_metadata(iid, META_FINALIZE_DISPATCH_SHA,
                          str(sha) if sha else NO_SHA_SENTINEL)
         except ReconcileError as exc:
-            print(f"[dispatch-finalize] sha latch write failed for {iid}: {exc}",
-                  file=sys.stderr)
+            raise ReconcileError(f"dispatch confirmed but latch failed for {iid}") from exc
         # del 清零而非 set 0 —— 让 find_finalize_stale 的 _as_int 直接拿到 0,
         # 也使 metadata 不残留历史噪声。闩和 counter 一起清,
         # 否则残留的 latch 会推迟下一轮升人一个周期。
@@ -738,16 +755,8 @@ def _dispatch_finalize_by_id(iid: str, sha: str, reason: str) -> bool:
             "finalize dispatch mention is unusable: " + "; ".join(problems),
         )
         return False
-        add_escalation(
-            iid,
-            "## 结论\n"
-            "收口派单失败：找不到名为 `Finalize` 的 agent，mention 发不出去。\n\n"
-            "**需要你决定**：在 Multica 建一条 `Finalize` 记录，或由你手工收口。",
-            "finalize dispatch could not resolve a roster uuid",
-        )
-        return False
     try:
-        return add_comment(iid, body)
+        return add_comment(iid, body, require_dispatch=True)
     except Exception:  # noqa: BLE001
         return False
 
@@ -986,7 +995,7 @@ def action_roadmap_scan(dry: bool, tracker: str | None = None,
             report["skipped"] += 1
             report["errors"].append(
                 f"{ident}: no {EXTENT_FIELD} on record — write "
-                f"`bin/mc metadata set {ident} --key {EXTENT_FIELD} "
+                f"`bin/mc metadata {ident} set --key {EXTENT_FIELD} "
                 f"--value <N>` from docs/ROADMAP.md's stage table first"
             )
             continue
@@ -1018,21 +1027,17 @@ def action_roadmap_scan(dry: bool, tracker: str | None = None,
 
 def _mc_metadata_set(issue_id: str, key: str, value: str) -> bool:
     """Write through bin/mc, so the dual-write sees it. False when it did not land."""
-    for cand in (Path(__file__).resolve().parent / "mc",
-                 Path(__file__).resolve().parent.parent / "bin" / "mc"):
-        if not cand.is_file():
-            continue
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-I", str(cand), "metadata", issue_id,
-                 "set", key, value],
-                capture_output=True, text=True, timeout=_MULTICA_TIMEOUT,
-                check=False,
-            )
-            return proc.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-    return False
+    cli = Path(__file__).resolve().with_name("mc.py")
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", str(cli), "metadata", issue_id,
+             "set", "--key", key, "--value", value],
+            capture_output=True, text=True, timeout=_MULTICA_TIMEOUT,
+            check=False, env=dict(os.environ, QUANT_AGENT="orchestrator"),
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def action_maybe_dispatch_finalize(dry: bool) -> dict:

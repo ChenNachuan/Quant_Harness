@@ -108,13 +108,16 @@ def _verdict_events(events: list[dict]) -> list[dict]:
 
 
 def _source_of(e: dict) -> str:
-    d = e.get("data") or {}
-    return str(d.get("reviewer") or d.get("source") or e.get("actor") or "")
+    from gates._lib import reviewer_of
+    return reviewer_of(e) or ""
 
 
 def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
     del workspace  # decides from the trace alone
-    reviews = _verdict_events(events)
+    from gates._lib import current_revision
+    reviews = _verdict_events(current_revision(events))
+    if any(not _source_of(e) for e in reviews) or (not reviews and _verdict_events(events)):
+        return GateResult(gate=GATE_ID, passed=False, evidence="stale or misattributed review")
     if not reviews:
         return GateResult(
             gate=GATE_ID, passed=True,
@@ -151,6 +154,11 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
 
         counts = d.get("severity_counts") or {}
         categories = d.get("category_counts") or {}
+        if any(not isinstance(group, dict) or any(type(v) is not int or v < 0
+                                                 for v in group.values())
+               for group in (counts, categories)):
+            problems.append("invalid severity or category counts")
+            continue
         expected = verdict_for(counts, categories)
 
         if raw != expected:

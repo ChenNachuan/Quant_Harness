@@ -29,7 +29,6 @@ slot for its actor, and no note in that actor's ctx section.
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 from pathlib import Path
@@ -62,61 +61,9 @@ WORK_ACTIONS = (
 JUDGED_ACTORS = frozenset(GATE_OWNERS)
 
 
-def _issue_key_of(events: list[dict]) -> str | None:
-    """Which issue this run is for, as the trace itself says."""
-    for e in events:
-        if e.get("action") != "task_started":
-            continue
-        d = e.get("data") or {}
-        key = d.get("issue_key") or d.get("issue_id")
-        if key:
-            return str(key)
-    return None
-
-
-def _matches(doc: dict, issue_key: str) -> bool:
-    issue = doc.get("issue") or {}
-    if not isinstance(issue, dict):
-        return False
-    return str(issue.get("key") or "") == issue_key or str(issue.get("id") or "") == issue_key
-
-
 def _find_ctx(workspace, events: list[dict], issue_key: str | None = None) -> dict | None:
-    """Locate *this* issue's context document, if one is reachable.
-
-    The directory is shared across issues, so taking the first `*.json` with an
-    `issue` key in it read whichever issue happened to sort first -- a run could
-    be graded on another issue's write-up and pass. The key comes from the
-    trace's own `task_started`; a run that never said which issue it is falls
-    back to the old "first doc" behaviour rather than being refused outright.
-    """
-    if issue_key is None:
-        issue_key = _issue_key_of(events)
-
-    candidates: list[Path] = []
-    env = os.environ.get("QUANT_CONTEXT_DIR")
-    if env:
-        candidates.append(Path(env))
-    if workspace:
-        ws = Path(workspace)
-        candidates.append(ws / "issue-context")
-        candidates.append(ws.parent / "issue-context")
-
-    for root in candidates:
-        if not root.is_dir():
-            continue
-        for p in sorted(root.glob("*.json")):
-            if p.name in ("index.json", "roster.json"):
-                continue
-            try:
-                doc = json.loads(p.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if not (isinstance(doc, dict) and "issue" in doc):
-                continue
-            if issue_key is None or _matches(doc, issue_key):
-                return doc
-    return None
+    from gates._lib import context_for, _issue_key_of
+    return context_for(workspace, issue_key or _issue_key_of(events))
 
 
 def has_judgement(doc: dict, actor: str) -> bool:
@@ -135,8 +82,6 @@ def has_judgement(doc: dict, actor: str) -> bool:
 
 
 def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
-    # itself (latest task_started wins, with a writeback fallback), so let it
-    # decide rather than using the module-local first-wins helper here.
     workers = [e for e in events if e.get("action") in WORK_ACTIONS]
     if not workers:
         return GateResult(

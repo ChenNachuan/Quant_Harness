@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import datetime as _dt
 import fcntl
+import hashlib
+import os
+import tempfile
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -43,6 +46,70 @@ REQUIRED_ISSUE_FIELDS = (
 
 def dqc_dir(data_root: Path) -> Path:
     return data_root / "dqc"
+
+
+def check_runtime(data_root: Path, platform_root: Path | None):
+    """Cron may run only from a trusted checkout, outside managed task shells."""
+    here = Path(__file__).resolve()
+    if ".quant-releases" in here.parts or os.environ.get("MULTICA_TASK_ID") or os.environ.get("MULTICA_AGENT_ID"):
+        raise ValueError("live DQC requires the operator checkout outside an agent task")
+    queue = dqc_dir(data_root)
+    roots = [data_root, queue, here.parent, here.parent.parent]
+    if platform_root is not None:
+        roots.append(platform_root)
+    for root in roots:
+        if root.is_symlink() or not root.is_dir() or root.stat().st_mode & 0o022:
+            raise ValueError(f"missing, linked or writable by other users: {root}")
+        if root.stat().st_uid not in (0, os.geteuid()):
+            raise ValueError(f"untrusted directory owner: {root}")
+    protected = list(here.parent.glob("*.py"))
+    if platform_root is not None:
+        protected.extend(platform_root / rel for rel in ("scripts", "scripts/ingestion",
+                          "scripts/ingestion/fetch_daily.py", "scripts/__init__.py",
+                          "scripts/ingestion/__init__.py"))
+    for path in protected:
+        if path.is_symlink() or (path.exists() and (path.stat().st_mode & 0o022
+                or path.stat().st_uid not in (0, os.geteuid()))):
+            raise ValueError(f"unsafe DQC code path: {path}")
+    for name in ("issues.jsonl", "issue_updates.jsonl", "exemptions_pending.jsonl",
+                 "monitor_state.json", "reports", ".dispatch.lock"):
+        path = queue / name
+        if path.is_symlink() or (path.exists() and (path.stat().st_mode & 0o022
+                or path.stat().st_uid not in (0, os.geteuid())
+                or not (path.is_dir() if name == "reports" else path.is_file()))):
+            raise ValueError(f"unsafe DQC path: {name}")
+    if not issues_path(data_root).is_file():
+        raise ValueError("missing DQC issues.jsonl")
+
+
+def open_dispatch_lock(data_root):
+    path = dqc_dir(data_root) / ".dispatch.lock"
+    return os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+")
+
+
+def reserve_repair(data_root: Path, issue_id: str) -> Path:
+    """An interrupted forced fetch needs operator reconciliation before replay."""
+    token = hashlib.sha256(issue_id.encode()).hexdigest()
+    path = dqc_dir(data_root) / (".repair-" + token)
+    try:
+        stream = path.open("x", encoding="utf-8")
+    except FileExistsError as exc:
+        raise ValueError(f"unconfirmed repair, reconcile {path.name} before retry") from exc
+    try:
+        with stream:
+            stream.write(json.dumps({"issue_id": issue_id}) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except OSError:
+        # We created this marker and no fetch has started yet.
+        path.unlink(missing_ok=True)
+        raise
+    return path
 
 
 def issues_path(data_root: Path) -> Path:
@@ -94,6 +161,8 @@ class DQCIssue:
         if missing:
             raise ValueError(f"DQCIssue missing required fields: {missing}")
 
+        if not isinstance(raw["issue_id"], str) or not raw["issue_id"].strip():
+            raise ValueError("issue_id must be a nonempty string")
         category = str(raw["category"])
         if category not in CATEGORIES:
             raise ValueError(f"Invalid category {category!r}; expected one of {CATEGORIES}")
@@ -163,8 +232,10 @@ class DQCIssueUpdate:
     detail: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
-        if not self.issue_id:
+        if not isinstance(self.issue_id, str) or not self.issue_id.strip():
             raise ValueError("issue_id is required")
+        if self.dispatched_action is not None and not isinstance(self.dispatched_action, str):
+            raise ValueError("invalid dispatched_action")
         if self.status not in STATUSES:
             raise ValueError(f"Invalid status {self.status!r}; expected one of {STATUSES}")
 
@@ -173,7 +244,7 @@ class DQCIssueUpdate:
         if not isinstance(raw, dict):
             raise ValueError("DQCIssueUpdate payload must be a JSON object")
         return cls(
-            issue_id=str(raw["issue_id"]),
+            issue_id=raw["issue_id"],
             status=str(raw["status"]),
             updated_at=str(raw["updated_at"]),
             resolved_at=raw.get("resolved_at"),
@@ -188,8 +259,10 @@ class DQCIssueUpdate:
 
 
 def _read_jsonl_lines(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    if path.is_symlink():
+        raise ValueError(f"unsafe JSONL symlink: {path.name}")
     if not path.is_file():
-        return [], []
+        return [], [f"missing {path.name}"] if path.name == "issues.jsonl" else []
     records: list[dict[str, Any]] = []
     warnings: list[str] = []
     with path.open("r", encoding="utf-8", errors="replace") as fh:
@@ -251,6 +324,13 @@ def load_effective_issues(data_root: Path) -> tuple[list[DQCIssue], list[str]]:
     return effective, warnings
 
 
+def pending_exemptions(data_root: Path) -> set[str]:
+    rows, warnings = _read_jsonl_lines(exemptions_pending_path(data_root))
+    if warnings or any(not isinstance(r.get("issue_id"), str) for r in rows):
+        raise ValueError("invalid exemptions_pending.jsonl")
+    return {row["issue_id"] for row in rows}
+
+
 def load_dispatched_today(data_root: Path, today_str: str) -> set[str]:
     """Return issue_ids already dispatched on `today_str` (YYYY-MM-DD) for idempotency."""
     raw_updates, _ = _read_jsonl_lines(updates_path(data_root))
@@ -287,11 +367,13 @@ def append_jsonl_locked(path: Path, payload: dict[str, Any]) -> None:
     """Append one JSON object line to `path` under an exclusive advisory flock."""
     path.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(payload, ensure_ascii=False) + "\n"
-    with path.open("a", encoding="utf-8") as fh:
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         try:
             fh.write(line)
             fh.flush()
+            os.fsync(fh.fileno())
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
@@ -358,23 +440,8 @@ class MonitorState:
     def load_or_rebuild(
         cls, data_root: Path, issues: list[DQCIssue]
     ) -> "MonitorState":
-        path = monitor_state_path(data_root)
-        if path.is_file():
-            try:
-                loaded = json.loads(path.read_text(encoding="utf-8"))
-                if (
-                    isinstance(loaded, dict)
-                    and loaded
-                    and all(
-                        isinstance(v, dict)
-                        and isinstance(v.get("dates"), list)
-                        and all(isinstance(d, str) for d in v["dates"])
-                        for v in loaded.values()
-                    )
-                ):
-                    return cls(data_root, loaded)
-            except (json.JSONDecodeError, OSError):
-                pass
+        # The scan already loaded the complete history. Even well-formed
+        # cache contents may predate a crash between update and cache save.
         return cls(data_root, rebuild_monitor_state(issues))
 
     def record_trigger(self, asset_type: str, rule_id: str, trade_date: str) -> int:
@@ -392,9 +459,13 @@ class MonitorState:
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".json.tmp")
-        tmp.write_text(
-            json.dumps(self.state, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        tmp.replace(self.path)
+        fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=".monitor-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(self.state, stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(name, self.path)
+        finally:
+            Path(name).unlink(missing_ok=True)

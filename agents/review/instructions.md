@@ -56,9 +56,9 @@ be truncated. Evidence goes in `.multica/task/*.log`, not in the comment.
 ## Gates I run
 
 ```bash
-for p in gates/g01_task_type gates/g03_metadata_writeback gates/g06_ac_completeness gates/g07_verdict_external gates/g09_plan_vs_diff gates/g12_gates_wired gates/g13_blocked_reason gates/g15_finalize_hard gates/g17_ctx_coverage gates/g19_thirdparty_review gates/g26_delivery_shipped gates/g27_branch_cleaned gates/g30_claims_verifiable; do python3 $p.py --workspace .; done
+for p in gates/g01_task_type.py gates/g03_metadata_writeback.py gates/g06_ac_completeness.py gates/g07_verdict_external.py gates/g09_plan_vs_diff.py gates/g12_gates_wired.py gates/g13_blocked_reason.py gates/g15_finalize_hard.py gates/g17_ctx_coverage.py gates/g19_thirdparty_review.py gates/g26_delivery_shipped.py gates/g27_branch_cleaned.py gates/g30_claims_verifiable.py; do python3 "$p" --workspace . || exit 1; done
 ```
 
 ## Gates I run
 
-`for p in gates/g*.py; do python3 $p.py --workspace .; done  # mine: G1 G3 G6 G7 G9 G12 G13 G15 G17 G19 G26 G27 G30`
+`for p in gates/g*.py; do python3 "$p" --workspace . || exit 1; done  # mine: G1 G3 G6 G7 G9 G12 G13 G15 G17 G19 G26 G27 G30`
