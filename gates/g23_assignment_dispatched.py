@@ -32,14 +32,14 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G23"
 GATE_NAME = "assignment_dispatched"
-GATE_OWNERS = ("orchestrator", "plan")
+GATE_OWNERS = ("dev-orchestrator", "plan")
 GATE_STOPS = "work that was allocated and never handed to anyone"
-BOUNCE_TARGET = "orchestrator"
+BOUNCE_TARGET = "dev-orchestrator"
 
 #: Who an allocation may name. Same closed set as the dispatch gate — an
 #: allocation to a seat nobody runs is an allocation into the void.
 ROSTER_ROLES = ("plan", "dev", "dev-debug", "test", "review", "finalize",
-                "orchestrator")
+                "dev-orchestrator")
 
 
 def _assignments(events: list[dict]):
@@ -168,7 +168,7 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
                  "mention per entry. A task that is planned but not dispatched "
                  "looks exactly like a task in progress",
             detail={"problems": problems, "tasks": len(tasks),
-                    "dispatched": dispatched, "bounce_to": "orchestrator"},
+                    "dispatched": dispatched, "bounce_to": "dev-orchestrator"},
         )
     return GateResult(
         gate=GATE_ID, passed=True,
@@ -188,7 +188,7 @@ def self_test() -> list[Case]:
                   target="K", issue_id="K")
 
     def hand(agent: str, seq: int = 2) -> dict:
-        return ev("handoff_enqueued", "orchestrator", seq,
+        return ev("handoff_enqueued", "dev-orchestrator", seq,
                   next_agent=agent, reason="allocated", comment="c1")
 
     def make(label: str, events, expect_pass: bool) -> Case:
@@ -225,21 +225,21 @@ def self_test() -> list[Case]:
         # stand in for plan's cut and have this gate enforce a re-derived one,
         # the same refusal G25 and G29 already make.
         make("another-seat-cannot-vouch-for-a-cut",
-             [ev("writeback", "orchestrator", 1, field="assignment",
+             [ev("writeback", "dev-orchestrator", 1, field="assignment",
                  value=json.dumps([{"task": "t", "agent": "dev",
                                     "brief_ref": "ac#1"}]),
                  target="K", issue_id="K"),
               hand("dev")], True),
         make("another-seat-cannot-replace-the-cut",
              [alloc(ok_task),
-              ev("writeback", "orchestrator", 2, field="assignment",
+              ev("writeback", "dev-orchestrator", 2, field="assignment",
                  value=json.dumps([{"task": "t", "agent": "dev",
                                     "brief_ref": "ac#1"}]),
                  target="K", issue_id="K"),
               hand("dev")], True),
         make("another-seat-cannot-rescue-an-undispatched-cut",
              [alloc({"task": "S3-T3", "agent": "test", "brief_ref": "ac#2"}),
-              ev("writeback", "orchestrator", 2, field="assignment",
+              ev("writeback", "dev-orchestrator", 2, field="assignment",
                  value=json.dumps([{"task": "t", "agent": "dev",
                                     "brief_ref": "ac#1"}]),
                  target="K", issue_id="K"),

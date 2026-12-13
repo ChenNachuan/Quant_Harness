@@ -1,0 +1,17 @@
+name: data-backfill
+gates: [G1, G4, G8, G14, G17, G18]
+description: Data execution specialist. Runs routine fetches, problem-data refetches, historical backfills, and recalculations under G18 human approval.
+instructions: instructions.md
+
+multica:
+  server_name: Data-Backfill
+  squad: data-team
+  role: ops
+  AGENT_PREFIX_TIERS: [core, worker]
+  skills:
+    - ad-api
+    - hithink-finance-data
+    - hithink-finance-market
+    - hithink-finance-futures
+    - hithink-finance-options
+    - hithink-finance-symbol

@@ -33,7 +33,7 @@ from gates._lib import Case, GateResult, events_with, has, run_cli  # noqa: E402
 
 GATE_ID = "G6"
 GATE_NAME = "ac_completeness"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug", "test", "review")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "test", "review")
 GATE_STOPS = "handing over work that covers only part of the acceptance criteria"
 BOUNCE_TARGET = "dev"
 

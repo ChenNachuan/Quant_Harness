@@ -1,0 +1,18 @@
+name: data-diagnostician
+
+inputs_required:
+  - key: shared.goal
+    kind: ctx_field
+    from: data-orchestrator
+
+produces_required:
+  - key: task_started
+    kind: trace_event
+  - key: context_read
+    kind: trace_event
+  - key: writeback
+    kind: trace_event
+
+hand_off_to:
+  - data-orchestrator
+  - data-backfill

@@ -53,9 +53,9 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G28"
 GATE_NAME = "roadmap_advanced"
-GATE_OWNERS = ("orchestrator", "plan")
+GATE_OWNERS = ("dev-orchestrator", "plan")
 GATE_STOPS = "a roadmap that finished a stage and never opened the next one"
-BOUNCE_TARGET = "orchestrator"
+BOUNCE_TARGET = "dev-orchestrator"
 
 #: Statuses that mean a sub-issue is finished. `cancelled` counts: a stage
 #: that was called off is not a stage waiting to grow.
@@ -172,7 +172,7 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
                  '{"stages": {"1": ["done", "todo"]}, "known_stages": 2} — '
                  "the values are child STATUS strings; a feed that cannot be "
                  "read is a finding, not a silence",
-            detail={"snapshot": None, "unreadable": True, "bounce_to": "orchestrator"},
+            detail={"snapshot": None, "unreadable": True, "bounce_to": "dev-orchestrator"},
         )
 
     if snapshot is None:
@@ -201,7 +201,7 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
                  "tracker. A finished stage with no successor is how a "
                  "roadmap stops looking alive",
             detail={"problems": problems, "stages": sorted(stages),
-                    "known_stages": known, "bounce_to": "orchestrator"},
+                    "known_stages": known, "bounce_to": "dev-orchestrator"},
         )
     return GateResult(
         gate=GATE_ID, passed=True,
@@ -212,7 +212,7 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
 
 def self_test() -> list[Case]:
     def wb(stages: dict[int, list[str]], known: int) -> dict:
-        return {"action": "writeback", "actor": "orchestrator", "phase": "P0",
+        return {"action": "writeback", "actor": "dev-orchestrator", "phase": "P0",
                 "seq": 1, "data": {"field": SNAPSHOT_FIELD, "target": "ctx",
                                    "issue_id": "K",
                                    "value": json.dumps({"stages": stages,
@@ -239,12 +239,12 @@ def self_test() -> list[Case]:
         # share the "no snapshot at all" branch and pass, which meant the
         # first data fault after the feed went live was swallowed whole.
         make("unreadable-snapshot-is-a-broken-feed",
-             [{"action": "writeback", "actor": "orchestrator", "phase": "P0",
+             [{"action": "writeback", "actor": "dev-orchestrator", "phase": "P0",
                "seq": 1, "data": {"field": SNAPSHOT_FIELD, "target": "ctx",
                                   "issue_id": "K", "value": "not json"}}], False),
         # Never written at all is the honest "this run is not driving one".
         make("no-snapshot-is-not-a-finding",
-             [{"action": "writeback", "actor": "orchestrator", "phase": "P0",
+             [{"action": "writeback", "actor": "dev-orchestrator", "phase": "P0",
                "seq": 1, "data": {"field": "note", "target": "ctx",
                                   "issue_id": "K", "value": "hi"}}], True),
     ]

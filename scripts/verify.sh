@@ -276,7 +276,7 @@ def claim(actor, reason, seq=1, with_evidence=None):
 # BOUNCE_TARGET sends every seat's work to `dev` -- a test engineer's
 # unsubstantiated block lands on the implementer, who did not write it and
 # cannot answer for it. G17 already solves this with detail["bounce_to"].
-for seat in ("dev-debug", "test", "review", "plan", "orchestrator"):
+for seat in ("dev-debug", "test", "review", "plan", "dev-orchestrator"):
     r = g13.check([claim(seat, "not_a_real_reason")])
     want("bounce goes back to %s" % seat,
          _lib.resolve_bounce(g13, r), seat)
@@ -998,7 +998,7 @@ with tempfile.TemporaryDirectory(prefix="gate fixture ") as tmp:
     root = Path(tmp)
     (root / "gates").mkdir()
     (root / "gates/g01_task_type.py").symlink_to(ws / "gates/g01_task_type.py")
-    for name in ("dev", "dev-debug", "finalize", "orchestrator", "plan", "review", "test"):
+    for name in ("dev", "dev-debug", "finalize", "dev-orchestrator", "plan", "review", "test"):
         text = _lib.assemble_prompt_owner_layers(ws / "agents" / name)
         loop, = [s.split("# mine:")[0].strip().strip(chr(96)) for s in text.splitlines()
                  if "# mine:" in s and "gates/g*.py" in s]
@@ -3184,18 +3184,18 @@ from gates import g20_dispatch_mention as g20
 bad = []
 def ev(a, actor, seq, **d):
     return {"action": a, "actor": actor, "phase": "P0", "seq": seq, "data": d}
-delivered = [ev("handoff_enqueued", "orchestrator", 1,
+delivered = [ev("handoff_enqueued", "dev-orchestrator", 1,
                 next_agent="dev", reason="ready", comment="c1"),
-             ev("writeback", "orchestrator", 2, field="comment", value="c1",
+             ev("writeback", "dev-orchestrator", 2, field="comment", value="c1",
                 target="K", issue_id="K")]
 if not g20.check(delivered).passed:
     bad.append("refused a delivered dispatch")
 if g20.check([delivered[0]]).passed:
     bad.append("passed a handoff with no writeback")
-if g20.check([ev("handoff_enqueued", "orchestrator", 1,
+if g20.check([ev("handoff_enqueued", "dev-orchestrator", 1,
                  next_agent="data-scientist", reason="x")]).passed:
     bad.append("passed a handoff to a non-roster seat")
-if g20.check([ev("handoff_enqueued", "orchestrator", 1,
+if g20.check([ev("handoff_enqueued", "dev-orchestrator", 1,
                  next_agent="", reason="x")]).passed:
     bad.append("passed a handoff that named nobody")
 print("ok" if not bad else "; ".join(bad))
@@ -3212,7 +3212,7 @@ def ev(a, actor, seq, **d):
 ok = {"task": "S3-T3", "agent": "dev", "brief_ref": "ac#2"}
 alloc = ev("writeback", "plan", 1, field="assignment",
            value=json.dumps([ok]), target="K", issue_id="K")
-hand = ev("handoff_enqueued", "orchestrator", 2,
+hand = ev("handoff_enqueued", "dev-orchestrator", 2,
           next_agent="dev", reason="r", comment="c1")
 bad = []
 if not g23.check([alloc, hand]).passed:
@@ -3252,7 +3252,7 @@ if g24.check([ev("pr_merged", "human", 2,
 if g24.check([ev("pr_merged", "dev", 2,
                  url="u", merge_commit_sha="s"), done]).passed:
     bad.append("let dev merge its own work")
-if g24.check([merged, ev("writeback", "orchestrator", 3,
+if g24.check([merged, ev("writeback", "dev-orchestrator", 3,
                          field="status_done", value="done",
                          target="K", issue_id="K")]).passed:
     bad.append("let the orchestrator declare done")
@@ -3325,7 +3325,7 @@ echo "contracts"
 CT="$(mktemp -d)"
 export QUANT_CONTEXT_DIR="$CT/issue-context"
 mkdir -p "$QUANT_CONTEXT_DIR"
-bash bin/ctx init DEV-1 --id x --title "t" --agent orchestrator >/dev/null 2>&1
+bash bin/ctx init DEV-1 --id x --title "t" --agent dev-orchestrator >/dev/null 2>&1
 
 if python3 -I gates/contract.py --agent dev --phase pre \
      --workspace "$CT" --no-escalate >/dev/null 2>&1; then
@@ -3374,9 +3374,9 @@ fi
 CTX2="$(mktemp -d)"
 export QUANT_CONTEXT_DIR="$CTX2/issue-context"
 mkdir -p "$QUANT_CONTEXT_DIR"
-bash bin/ctx init AAA-1 --id a --title "decoy" --agent orchestrator >/dev/null 2>&1
+bash bin/ctx init AAA-1 --id a --title "decoy" --agent dev-orchestrator >/dev/null 2>&1
 bash bin/ctx set  AAA-1 --key acceptance --value "the decoy's criteria" >/dev/null 2>&1
-bash bin/ctx init ZZZ-2 --id z --title "the real one" --agent orchestrator >/dev/null 2>&1
+bash bin/ctx init ZZZ-2 --id z --title "the real one" --agent dev-orchestrator >/dev/null 2>&1
 # The trace says this run is on ZZZ-2. ZZZ-2 has no acceptance on record.
 python3 -I tools/trace_writer.py emit --workspace "$CTX2" --phase P0 \
   --actor plan --action task_started \
@@ -3449,7 +3449,7 @@ fi
 # else branch and passed for the wrong reason. That is the same shape as the
 # diagnostic pipelines elsewhere in this file.
 CT4="$(mktemp -d)"
-python3 -I tools/trace_writer.py emit --workspace "$CT4" --phase P0 --actor orchestrator \
+python3 -I tools/trace_writer.py emit --workspace "$CT4" --phase P0 --actor dev-orchestrator \
   --action handoff_enqueued --data '{"issue_key":"ZZZ-2", "next_agent":"plan","reason":"start"}' >/dev/null 2>&1
 python3 -I tools/trace_writer.py emit --workspace "$CT4" --phase P1 --actor plan \
   --action handoff_enqueued --data '{"issue_key":"ZZZ-2", "next_agent":"dev","reason":"plan done"}' >/dev/null 2>&1
@@ -3463,9 +3463,9 @@ fi
 # `any_of` asked for `next_agent equals plan` and got any non-empty value, so
 # a dispatch straight to dev satisfied "routed through plan".
 CT5="$(mktemp -d)"
-python3 -I tools/trace_writer.py emit --workspace "$CT5" --phase P0 --actor orchestrator \
+python3 -I tools/trace_writer.py emit --workspace "$CT5" --phase P0 --actor dev-orchestrator \
   --action handoff_enqueued --data '{"issue_key":"ZZZ-2", "next_agent":"finalize","reason":"close it"}' >/dev/null 2>&1
-if python3 -I gates/contract.py --agent orchestrator --phase post --workspace "$CT5" --no-escalate >/dev/null 2>&1; then
+if python3 -I gates/contract.py --agent dev-orchestrator --phase post --workspace "$CT5" --no-escalate >/dev/null 2>&1; then
   bad "any_of accepted a handoff to finalize as a route through plan or dev"
 else
   ok "any_of honors its equals"
@@ -3519,17 +3519,17 @@ unset QUANT_CONTEXT_DIR
 CT7="$(mktemp -d)"
 export QUANT_CONTEXT_DIR="$CT7/issue-context"
 mkdir -p "$QUANT_CONTEXT_DIR"
-bash bin/ctx init QUANT-900 --id x --title t --agent orchestrator >/dev/null 2>&1
+bash bin/ctx init QUANT-900 --id x --title t --agent dev-orchestrator >/dev/null 2>&1
 bash bin/ctx set QUANT-900 --key goal --value "ship the thing" >/dev/null 2>&1
 bash bin/ctx set QUANT-900 --key acceptance --value "it works" >/dev/null 2>&1
 
 # The question here is "is it satisfiable", so the exit code is the assertion.
 # (The constraint fixture above greps a *name*, because a missing output would
 # otherwise make it pass with the rule deleted.)
-if python3 -I gates/contract.py --agent orchestrator --phase pre --workspace "$CT7" --no-escalate >/dev/null 2>&1; then
+if python3 -I gates/contract.py --agent dev-orchestrator --phase pre --workspace "$CT7" --no-escalate >/dev/null 2>&1; then
   ok "orchestrator can start once the goal is on record"
 else
-  bad "orchestrator cannot start: $(python3 -I gates/contract.py --agent orchestrator --phase pre --workspace "$CT7" --no-escalate 2>&1 | tr -d '\n' | head -c 150)"
+  bad "orchestrator cannot start: $(python3 -I gates/contract.py --agent dev-orchestrator --phase pre --workspace "$CT7" --no-escalate 2>&1 | tr -d '\n' | head -c 150)"
 fi
 
 if python3 -I gates/contract.py --agent plan --phase pre --workspace "$CT7" --no-escalate >/dev/null 2>&1; then
@@ -3565,7 +3565,7 @@ fi
 CT8="$(mktemp -d)"
 export QUANT_CONTEXT_DIR="$CT8/issue-context"
 mkdir -p "$QUANT_CONTEXT_DIR"
-bash bin/ctx init QUANT-901 --id x --title t --agent orchestrator >/dev/null 2>&1
+bash bin/ctx init QUANT-901 --id x --title t --agent dev-orchestrator >/dev/null 2>&1
 python3 -I tools/trace_writer.py emit --workspace "$CT8" --phase P3 --actor test \
   --action test_run --data '{"issue_key":"QUANT-901", "cmd":"pytest","exit_code":1,"log_path":"t.log","test_count":5,"failed_count":3}' >/dev/null 2>&1
 if python3 -I gates/contract.py --agent dev-debug --phase pre --workspace "$CT8" --no-escalate >/dev/null 2>&1; then
@@ -3975,7 +3975,7 @@ if not fin.check_kb_writeback_complete([later])["passed"]:
 
 # H7: the wash-trade. Claiming no delivery while a merge is on the books is
 # two facts that cannot both be true.
-claim = ev("writeback", "orchestrator", 1, field="contract_terminal_intent",
+claim = ev("writeback", "dev-orchestrator", 1, field="contract_terminal_intent",
            value="cancelled", target="K", issue_id="K")
 if not fin.check_terminal_intent_consistency([claim])["passed"]:
     bad.append("H7 failed a clean terminal intent")
@@ -4083,7 +4083,7 @@ if not g7.check(fresh).passed:
 
 # plan_reviewed 是计划评审，不是工作通过声称——不该被要求 test_run + review 背书。
 plan_only = [
-    ev("plan_reviewed", "orchestrator", 1, phase="P2", verdict="approved",
+    ev("plan_reviewed", "dev-orchestrator", 1, phase="P2", verdict="approved",
        findings_count=0, must_fix_count=0),
 ]
 if not g7.check(plan_only).passed:
@@ -4191,7 +4191,7 @@ def ev(action, actor, seq, phase="P5", **data):
 # G5 · 一次早期 escalate 不得永久关掉三振。它是给「已经打到上限的那几次」
 # 的决定，不是给整条轨迹的免检牌。
 early_escalate = [
-    ev("escalate_request", "orchestrator", 1, phase="P0", reason="infra_unavailable",
+    ev("escalate_request", "dev-orchestrator", 1, phase="P0", reason="infra_unavailable",
        detail="runner is down"),
     ev("iteration_completed", "dev", 2, phase="P5", verdict="fail", round=1),
     ev("iteration_completed", "dev", 3, phase="P5", verdict="fail", round=2),
@@ -4230,11 +4230,11 @@ except Exception as exc:
 
 # G1 · blocked/escalated 收尾是「认得出工作」的，不是 unknown。撞墙也是结论。
 blocked_run = [
-    ev("task_started", "orchestrator", 1, phase="P0", issue_key="QUANT-1",
+    ev("task_started", "dev-orchestrator", 1, phase="P0", issue_key="QUANT-1",
        agent="dev", role="dev"),
     ev("blocked_set", "dev", 2, phase="P7", reason_code="infra_unavailable",
        evidence="no runner"),
-    ev("escalate_request", "orchestrator", 3, phase="P7", reason="loop_limit"),
+    ev("escalate_request", "dev-orchestrator", 3, phase="P7", reason="loop_limit"),
 ]
 if not g1.check(blocked_run).passed:
     bad.append("G1 refused a blocked run as unidentified work")
@@ -4260,7 +4260,7 @@ mine = {"issue": {"key": "QUANT-901"}, "summary": {"per_agent": {}}, "agents": {
 (P(td) / "issue-context" / "b-mine.json").write_text(json.dumps(mine), encoding="utf-8")
 
 work = [
-    ev("task_started", "orchestrator", 1, phase="P0", issue_key="QUANT-901",
+    ev("task_started", "dev-orchestrator", 1, phase="P0", issue_key="QUANT-901",
        agent="dev", role="dev"),
 ]
 doc = g17._find_ctx(td, work)
@@ -4276,7 +4276,7 @@ wrote = {"issue": {"key": "QUANT-901"},
          "agents": {"dev": {"notes": [{"text": "did the thing"}]}}}
 (P(td2) / "issue-context" / "mine.json").write_text(json.dumps(wrote), encoding="utf-8")
 ocr_verdict = [
-    ev("task_started", "orchestrator", 1, phase="P0", issue_key="QUANT-901",
+    ev("task_started", "dev-orchestrator", 1, phase="P0", issue_key="QUANT-901",
        agent="dev", role="dev"),
     ev("code_changed", "dev", 2, phase="P2", files=["a.py"], diff_stat="1"),
     ev("review_verdict", "ocr", 3, phase="P4", verdict="approved_with_caveats",
@@ -4338,7 +4338,7 @@ if g2.check([wb_sha]).passed:
 # G2 · #147 声明要对照真的那一次 merge，不是「有过一次 merge」。
 pr_a = ev("pr_created", "dev", 1, phase="P6", url="https://x/pr/1",
           target_branch="develop", source_branch="a", sha="aaa")
-merged_b = ev("pr_merged", "orchestrator", 2, phase="P7", url="https://x/pr/2",
+merged_b = ev("pr_merged", "dev-orchestrator", 2, phase="P7", url="https://x/pr/2",
               merge_commit_sha="bbb")
 claim_a = ev("writeback", "dev", 3, phase="P7", field="merge_commit_sha",
              value="aaa", target="multica", issue_id="K")
@@ -4346,25 +4346,25 @@ if g2.check([pr_a, merged_b, claim_a, test]).passed:
     bad.append("G2 accepted a merge sha of a PR that never merged")
 
 # 对照上了就必须过。
-merged_a = ev("pr_merged", "orchestrator", 4, phase="P7", url="https://x/pr/1",
+merged_a = ev("pr_merged", "dev-orchestrator", 4, phase="P7", url="https://x/pr/1",
               merge_commit_sha="aaa")
 if not g2.check([pr_a, merged_b, test, merged_a, claim_a]).passed:
     bad.append("G2 refused a merge sha that matches a real pr_merged")
 
 # G20 · #107 无 comment id 时，别处的 writeback 不得替这一单送达；
 #        #3 子串不算精确。
-h1 = ev("handoff_enqueued", "orchestrator", 1, phase="P6", next_agent="dev",
+h1 = ev("handoff_enqueued", "dev-orchestrator", 1, phase="P6", next_agent="dev",
         reason="do it")
 unrelated = ev("writeback", "plan", 2, phase="P7", field="comment",
                value="totally-unrelated-note", target="multica", issue_id="K")
 if g20.check([h1, unrelated]).passed:
     bad.append("G20 let an unrelated writeback deliver a handoff")
-mine = ev("writeback", "orchestrator", 2, phase="P7", field="comment",
+mine = ev("writeback", "dev-orchestrator", 2, phase="P7", field="comment",
           value="c9", target="multica", issue_id="K")
 if not g20.check([h1, mine]).passed:
     bad.append("G20 refused the dispatcher's own delivery writeback")
 
-h2 = ev("handoff_enqueued", "orchestrator", 1, phase="P6", next_agent="dev",
+h2 = ev("handoff_enqueued", "dev-orchestrator", 1, phase="P6", next_agent="dev",
         reason="do it", comment="beef")
 sub = ev("writeback", "plan", 2, phase="P7", field="comment",
          value="dead-beef-cafe-unrelated", target="multica", issue_id="K")
@@ -4382,20 +4382,20 @@ alloc = ev("writeback", "plan", 5, phase="P1", field="assignment",
                {"task": "T1", "agent": "dev", "brief_ref": "b1"},
                {"task": "T2", "agent": "dev", "brief_ref": "b2"},
            ]}), target="multica", issue_id="K")
-one_hand = ev("handoff_enqueued", "orchestrator", 6, phase="P6",
+one_hand = ev("handoff_enqueued", "dev-orchestrator", 6, phase="P6",
               next_agent="dev", reason="go")
 if g23.check([alloc, one_hand]).passed:
     bad.append("G23 let one handoff dispatch two tasks")
 
-early_hand = ev("handoff_enqueued", "orchestrator", 1, phase="P6",
+early_hand = ev("handoff_enqueued", "dev-orchestrator", 1, phase="P6",
                 next_agent="dev", reason="go")
 if g23.check([early_hand, alloc]).passed:
     bad.append("G23 counted a handoff from before the allocation")
 
 two_hands = [
-    ev("handoff_enqueued", "orchestrator", 6, phase="P6", next_agent="dev",
+    ev("handoff_enqueued", "dev-orchestrator", 6, phase="P6", next_agent="dev",
        reason="go"),
-    ev("handoff_enqueued", "orchestrator", 7, phase="P6", next_agent="dev",
+    ev("handoff_enqueued", "dev-orchestrator", 7, phase="P6", next_agent="dev",
        reason="and go"),
 ]
 if not g23.check([alloc] + two_hands).passed:
@@ -5053,7 +5053,7 @@ g28 = importlib.import_module("gates.g28_roadmap_advanced")
 h28 = getattr(g28, "GATE_STOPS", "")
 # pull the hint off a failing check
 r = g28.check([
-    {"action": "writeback", "actor": "orchestrator", "phase": "P7", "seq": 1,
+    {"action": "writeback", "actor": "dev-orchestrator", "phase": "P7", "seq": 1,
      "data": {"field": "stage", "value": "1", "target": "K", "issue_id": "K"}},
 ], [])
 h28 = r.hint or ""
@@ -5223,16 +5223,16 @@ fi
 # a wash-trade, and it bounces to the orchestrator — not to whoever happens to
 # be next in the list.
 BT="$(mktemp -d)"
-python3 -I tools/trace_writer.py emit --workspace "$BT" --phase P0 --actor orchestrator \
-  --action task_started --data '{"issue_key":"K","agent":"orchestrator","role":"orchestrator"}' >/dev/null 2>&1
-python3 -I tools/trace_writer.py emit --workspace "$BT" --phase P0 --actor orchestrator \
+python3 -I tools/trace_writer.py emit --workspace "$BT" --phase P0 --actor dev-orchestrator \
+  --action task_started --data '{"issue_key":"K","agent":"dev-orchestrator","role":"dev-orchestrator"}' >/dev/null 2>&1
+python3 -I tools/trace_writer.py emit --workspace "$BT" --phase P0 --actor dev-orchestrator \
   --action writeback --data '{"field":"contract_terminal_intent","value":"cancelled","target":"K","issue_id":"K"}' >/dev/null 2>&1
 python3 -I tools/trace_writer.py emit --workspace "$BT" --phase P2 --actor dev \
   --action code_changed --data '{"issue_key":"K","files":["a.py"],"diff_stat":"x"}' >/dev/null 2>&1
 python3 -I tools/trace_writer.py emit --workspace "$BT" --phase P6 --actor dev \
   --action pr_merged --data '{"issue_key":"K","url":"https://github.com/o/r/pull/9","merge_commit_sha":"deadbeef"}' >/dev/null 2>&1
 FJSON="$(python3 -I gates/finalize.py --workspace "$BT" --no-gh --json 2>/dev/null || true)"
-if printf '%s' "$FJSON" | grep -q '"first_fail": *"H7"' && printf '%s' "$FJSON" | grep -q '"bounce_to": *"orchestrator"'; then
+if printf '%s' "$FJSON" | grep -q '"first_fail": *"H7"' && printf '%s' "$FJSON" | grep -q '"bounce_to": *"dev-orchestrator"'; then
   ok "a wash-trade bounces to the orchestrator as first_fail"
 else
   bad "wash-trade routing wrong: $(printf '%s' "$FJSON" | tr -d '\n' | head -c 220)"

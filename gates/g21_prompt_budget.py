@@ -39,7 +39,7 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G21"
 GATE_NAME = "prompt_budget"
-GATE_OWNERS = ("orchestrator",)
+GATE_OWNERS = ("dev-orchestrator",)
 GATE_STOPS = "a prompt nobody can read and everyone pays for"
 BOUNCE_TARGET = "human"
 

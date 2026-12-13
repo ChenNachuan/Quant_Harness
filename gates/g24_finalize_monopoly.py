@@ -43,7 +43,7 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G24"
 GATE_NAME = "finalize_monopoly"
-GATE_OWNERS = ("finalize", "orchestrator", "dev", "dev-debug")
+GATE_OWNERS = ("finalize", "dev-orchestrator", "dev", "dev-debug", "data-orchestrator")
 GATE_STOPS = "a merge or a done written by someone who is not the closer"
 BOUNCE_TARGET = "human"
 
@@ -89,6 +89,8 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
             last_done = index
     for e in dones:
         who = _who(e)
+        if who == "data-orchestrator" and not merges:
+            continue
         if who not in CLOSER_ACTORS:
             problems.append(
                 f"seq {e.get('seq')}: status=done written by {who!r} — only "
@@ -163,9 +165,18 @@ def self_test() -> list[Case]:
              [ev("pr_merged", "dev", 2,
                  url="https://github.com/o/r/pull/9", merge_commit_sha="abc"),
               done], False),
-        make("orchestrator-declares-done",
+        make("dev-orchestrator-declares-done",
              [merged,
-              ev("writeback", "orchestrator", 3,
+              ev("writeback", "dev-orchestrator", 3,
+                 field="status_done", value="done",
+                 target="K", issue_id="K")], False),
+        make("data-orchestrator-closes-non-pr-data-issue",
+             [ev("writeback", "data-orchestrator", 3,
+                 field="status_done", value="done",
+                 target="K", issue_id="K")], True),
+        make("data-orchestrator-declares-done-on-pr-issue",
+             [merged,
+              ev("writeback", "data-orchestrator", 3,
                  field="status_done", value="done",
                  target="K", issue_id="K")], False),
         make("test-declares-done",

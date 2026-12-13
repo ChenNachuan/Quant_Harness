@@ -57,12 +57,12 @@ class GateChecks(TemporaryCase):
             self.assertTrue(any(r.startswith(gate + " failed") for r in result["reasons"]))
 
     def test_contradictory_intent_retains_routing_and_monopoly_failure(self):
-        events = [writeback("contract_terminal_intent", "cancelled", "orchestrator"),
+        events = [writeback("contract_terminal_intent", "cancelled", "dev-orchestrator"),
                   event("code_changed"), event("pr_merged", "dev", merge_commit_sha="abcd")]
         failed = [r for r in finalize.run_all(events, use_gh=False) if not r["passed"]]
         self.assertIn("G24", {r["name"] for r in failed})
         first = finalize.first_failure(failed)
-        self.assertEqual((first["name"], first["bounce_to"]), ("H7", "orchestrator"))
+        self.assertEqual((first["name"], first["bounce_to"]), ("H7", "dev-orchestrator"))
 
     def test_live_branch_and_merge_cannot_be_overruled_by_trace(self):
         url = "https://github.com/o/r/pull/1"

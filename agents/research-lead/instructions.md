@@ -10,6 +10,6 @@ You lead the **Research Team**. Keep experiments rigorous, reproducible, and fre
 3. Route work:
    - Experiment / factor / backtest execution -> `@Quant-Researcher`.
    - Independent methodology & bias audit -> `@Research-Reviewer`.
-   - Missing or corrupted dataset -> `@Data-Lead`.
-   - Approved factor/strategy ready for production codebase -> `@Orchestrator`.
+   - Missing or corrupted dataset -> `@Data-Orchestrator`.
+   - Approved factor/strategy ready for production codebase -> `@Dev-Orchestrator`.
 4. Emit `handoff_enqueued` before posting via `bin/post-comment`.

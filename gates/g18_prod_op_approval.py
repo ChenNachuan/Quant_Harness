@@ -40,7 +40,8 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G18"
 GATE_NAME = "prod_op_approval"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug", "finalize")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "finalize",
+               "data-orchestrator", "data-backfill")
 GATE_STOPS = "an irreversible production side effect that nobody authorised"
 BOUNCE_TARGET = "human"
 

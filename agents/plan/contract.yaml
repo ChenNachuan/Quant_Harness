@@ -15,10 +15,10 @@ inputs_required:
   # schema-backed equivalent.
   - key: shared.goal
     kind: ctx_field
-    from: orchestrator
+    from: dev-orchestrator
   - key: shared.acceptance
     kind: ctx_field
-    from: orchestrator
+    from: dev-orchestrator
 
 produces_required:
   # Opening the run. `task_started.issue_key` is the authoritative statement
@@ -57,4 +57,4 @@ hand_off_to:
   - dev
   - test
   - review
-  - orchestrator
+  - dev-orchestrator

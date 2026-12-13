@@ -1,0 +1,13 @@
+name: data-orchestrator
+gates: [G1, G4, G8, G13, G15, G17, G18, G24]
+description: Data Team leader. Triages DQC alerts and data requests, routes to Data-Backfill or Data-Diagnostician, escalates code changes to Dev-Orchestrator, and closes verified non-PR data-ops issues.
+instructions: instructions.md
+
+multica:
+  server_name: Data-Orchestrator
+  squad: data-team
+  role: leader
+  AGENT_PREFIX_TIERS: [core]
+  skills:
+    - code-navigation
+    - hithink-finance

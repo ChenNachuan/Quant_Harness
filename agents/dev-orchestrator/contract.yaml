@@ -6,7 +6,7 @@
 # successors a `handoff_enqueued` may name.
 #
 # `kind` is one of trace_event | ctx_field | metadata | artifact.
-name: orchestrator
+name: dev-orchestrator
 
 inputs_required:
   # `issue.description` was here and could never be satisfied: the ctx schema

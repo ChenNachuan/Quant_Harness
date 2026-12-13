@@ -1033,7 +1033,7 @@ def _mc_metadata_set(issue_id: str, key: str, value: str) -> bool:
             [sys.executable, "-I", str(cli), "metadata", issue_id,
              "set", "--key", key, "--value", value],
             capture_output=True, text=True, timeout=_MULTICA_TIMEOUT,
-            check=False, env=dict(os.environ, QUANT_AGENT="orchestrator"),
+            check=False, env=dict(os.environ, QUANT_AGENT="dev-orchestrator"),
         )
         return proc.returncode == 0
     except (OSError, subprocess.TimeoutExpired):

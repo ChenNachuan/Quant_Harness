@@ -424,7 +424,7 @@ def check_contract(agent: str, phase: str, workspace=None, issue_key: str | None
         "missing": missing,
         "found": found,
         "hand_off_to": allowed,
-        "bounce_to": "orchestrator" if phase == "pre" else agent,
+        "bounce_to": "dev-orchestrator" if phase == "pre" else agent,
     }
 
 

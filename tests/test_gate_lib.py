@@ -29,7 +29,7 @@ class TestLiveBypass(unittest.TestCase):
         self.assertIsNotNone(live_bypass([_bypass_event("human")], "G6", now=self.NOW))
 
     def test_an_agent_cannot_mint_a_bypass(self):
-        for actor in ("dev", "dev-debug", "test", "review", "orchestrator", "plan"):
+        for actor in ("dev", "dev-debug", "test", "review", "dev-orchestrator", "plan"):
             with self.subTest(actor=actor):
                 self.assertIsNone(
                     live_bypass([_bypass_event(actor)], "G6", now=self.NOW),
@@ -106,7 +106,7 @@ class TestCase(unittest.TestCase):
 class TestBounceTargets(unittest.TestCase):
     def test_bounce_targets_closed_set(self):
         self.assertIn("dev", BOUNCE_TARGETS)
-        self.assertIn("orchestrator", BOUNCE_TARGETS)
+        self.assertIn("dev-orchestrator", BOUNCE_TARGETS)
         self.assertIn("human", BOUNCE_TARGETS)
 
     def test_bounce_targets_nonempty(self):

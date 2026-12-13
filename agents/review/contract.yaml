@@ -7,7 +7,7 @@ inputs_required:
   # prevent, and what G6 cannot catch either (it counts evidence events).
   - key: shared.acceptance
     kind: ctx_field
-    from: orchestrator
+    from: dev-orchestrator
   - key: pr_url
     kind: metadata
     from: dev

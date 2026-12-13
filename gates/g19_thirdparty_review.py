@@ -54,7 +54,7 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G19"
 GATE_NAME = "thirdparty_review"
-GATE_OWNERS = ("review", "dev", "dev-debug", "orchestrator")
+GATE_OWNERS = ("review", "dev", "dev-debug", "dev-orchestrator")
 GATE_STOPS = "a close-out whose second opinion was never taken, or was waved through"
 BOUNCE_TARGET = "review"
 

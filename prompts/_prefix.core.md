@@ -70,7 +70,7 @@ the one comment they actually read. It carries the decision they have to
 make, not a replay of what you did. No jargon (`DoD`/`TL;DR`/`PRD`).
 
 Evidence is not a comment — command output belongs in `.multica/task/*.log`. Caps come from your agent name: `test` 600B, `review`
-2000B, `orchestrator` 800B, otherwise 1200B. A delegation is 400B and carries
+2000B, `dev-orchestrator` / `data-orchestrator` 800B, otherwise 1200B. A delegation is 400B and carries
 no code block.
 
 ## The gates are executable, and they are the grade

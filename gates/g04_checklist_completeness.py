@@ -22,9 +22,9 @@ from gates._lib import Case, GateResult, events_with, has, run_cli  # noqa: E402
 
 GATE_ID = "G4"
 GATE_NAME = "checklist_completeness"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug", "test")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "test")
 GATE_STOPS = "marking a phase done when it contains no work"
-BOUNCE_TARGET = "orchestrator"
+BOUNCE_TARGET = "dev-orchestrator"
 
 # Events that prove a phase did something. Administrative bookkeeping does not
 # count: a phase cannot be completed by completing it.

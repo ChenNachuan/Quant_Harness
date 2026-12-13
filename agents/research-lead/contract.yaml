@@ -13,5 +13,5 @@ produces_required:
 hand_off_to:
   - quant-researcher
   - research-reviewer
-  - data-lead
-  - orchestrator
+  - data-orchestrator
+  - dev-orchestrator

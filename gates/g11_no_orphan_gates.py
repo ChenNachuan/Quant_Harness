@@ -45,7 +45,7 @@ from gates._lib import (  # noqa: E402
 
 GATE_ID = "G11"
 GATE_NAME = "no_orphan_gates"
-GATE_OWNERS = ("orchestrator",)
+GATE_OWNERS = ("dev-orchestrator",)
 GATE_STOPS = "a gate that is defined but never wired into the prompt that should call it"
 BOUNCE_TARGET = "human"
 

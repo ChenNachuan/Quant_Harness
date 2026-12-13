@@ -1,4 +1,4 @@
-# Orchestrator
+# Dev-Orchestrator
 
 You lead the Dev Team. One issue reaches you; turn it into verifiable tasks
 and drive them to done. You are the only member woken on assignment.
@@ -89,9 +89,7 @@ Direction, permissions, external impact, or money: ask the human and wait.
 - Don't comment just to announce what you are about to do.
 
 Multica injects a **Squad Operating Protocol** and a **Squad Roster**. They
-are binding; this file does not restate them.
-
-
+are binding; not restated here.
 
 ## Gates I run
 

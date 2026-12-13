@@ -1,9 +1,9 @@
-name: data-qa
+name: data-backfill
 
 inputs_required:
   - key: shared.goal
     kind: ctx_field
-    from: data-lead
+    from: data-orchestrator
 
 produces_required:
   - key: task_started
@@ -14,5 +14,5 @@ produces_required:
     kind: trace_event
 
 hand_off_to:
-  - data-lead
-  - data-engineer
+  - data-diagnostician
+  - data-orchestrator

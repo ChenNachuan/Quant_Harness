@@ -6,9 +6,9 @@ name: dev-team
 server_name: Dev Team
 description: Software delivery end to end — implement, debug, verify, review.
 instructions: dev-team.md
-leader: orchestrator
+leader: dev-orchestrator
 members:
-  - orchestrator
+  - dev-orchestrator
   - plan
   - dev
   - dev-debug

@@ -79,7 +79,7 @@ class TestHumanOnlyActions(unittest.TestCase):
         self.assertEqual(ev["actor"], "human")
 
     def test_an_agent_may_not_mint_a_bypass(self):
-        for actor in ("dev", "dev-debug", "test", "review", "orchestrator", "plan"):
+        for actor in ("dev", "dev-debug", "test", "review", "dev-orchestrator", "plan"):
             for action in self.HUMAN_ONLY:
                 with self.subTest(actor=actor, action=action):
                     with self.assertRaises(TraceError):

@@ -33,7 +33,7 @@ from gates._lib import Case, GateResult, events_with, has, run_cli, seqs  # noqa
 
 GATE_ID = "G7"
 GATE_NAME = "verdict_from_external_facts"
-GATE_OWNERS = ("orchestrator", "dev", "dev-debug", "test", "review")
+GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "test", "review")
 GATE_STOPS = "an agent grading its own work and calling it a pass"
 BOUNCE_TARGET = "review"
 
@@ -147,7 +147,7 @@ def self_test() -> list[Case]:
               "data": {"verdict": "needs_changes", "findings_count": 2, "must_fix_count": 1}}
     pass_round = {"action": "iteration_completed", "actor": "dev", "phase": "P5",
                   "data": {"round": 1, "verdict": "pass"}}
-    all_passed = {"action": "hard_gates_run", "actor": "orchestrator", "phase": "P7",
+    all_passed = {"action": "hard_gates_run", "actor": "dev-orchestrator", "phase": "P7",
                   "data": {"all_passed": True, "verification_level": "external"}}
 
     return [

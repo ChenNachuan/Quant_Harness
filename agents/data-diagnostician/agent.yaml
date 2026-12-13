@@ -1,10 +1,10 @@
-name: data-qa
+name: data-diagnostician
 gates: [G1, G4, G8, G14, G17]
-description: Data quality assurance. Runs DQC inspections, executes refetches, verifies table coverage, and writes back evidence.
+description: Data quality and reconciliation specialist. Validates ingested tables, runs cross-source checks, and performs 3-way DQC root-cause triage.
 instructions: instructions.md
 
 multica:
-  server_name: Data-QA
+  server_name: Data-Diagnostician
   squad: data-team
   role: qa
   AGENT_PREFIX_TIERS: [core, worker]
