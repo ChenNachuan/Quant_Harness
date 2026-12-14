@@ -314,6 +314,8 @@ class AssemblyChecks(TemporaryCase):
             os.chmod(directory, 0o700)
 
     def setup_runtime(self):
+        if self.runtime.exists():
+            self.runtime.chmod(0o700)
         return self.run_cli("bash", self.source / "harness/setup.sh",
                             MULTICA_WORKSPACE_DIR=str(self.runtime))
 
@@ -423,8 +425,12 @@ class AssemblyChecks(TemporaryCase):
     def test_component_empty_plugin_preserves_build_command(self):
         repo = self.ws / "repo"
         repo.mkdir()
-        for args in (["init", "-b", "fixture"], ["-c", "user.name=fixture", "-c",
-                      "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "fixture"]):
+        for args in (
+            ["init"],
+            ["symbolic-ref", "HEAD", "refs/heads/fixture"],
+            ["-c", "user.name=fixture", "-c", "user.email=test@example.invalid",
+             "commit", "--allow-empty", "-m", "fixture"],
+        ):
             result = self.run_cli("git", "-C", repo, *args)
             self.assertEqual(result.returncode, 0, result.stderr)
         config = self.source / "harness/daemon/_COMPONENTS"

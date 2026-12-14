@@ -48,6 +48,39 @@ def dqc_dir(data_root: Path) -> Path:
     return data_root / "dqc"
 
 
+def secure_dir(path: Path) -> Path:
+    """Create a directory private to this user, whatever the umask.
+
+    `mkdir(mode=...)` is masked by the process umask — under umask 0002 the
+    DQC queue lands 0775 and `check_runtime` then refuses the directory this
+    code just created. chmod after creation is the only umask-independent
+    way. A directory that already existed is left alone: tightening someone
+    else's directory is not this function's call, and `check_runtime` still
+    refuses it with a message.
+    """
+    path = Path(path)
+    if not path.exists():
+        path.mkdir(parents=True, exist_ok=True)
+        os.chmod(path, 0o700)
+    return path
+
+
+def write_private(path: Path, text: str, encoding: str = "utf-8") -> Path:
+    """Write a file 0600 without following a planted symlink.
+
+    `write_text` takes its mode from the umask (0664 under 0002), which
+    `check_runtime` rejects as writable by other users. Same O_NOFOLLOW,
+    same 0600 as the append path — one trust posture for every queue file.
+    """
+    path = Path(path)
+    secure_dir(path.parent)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)  # O_CREAT leaves an existing file's mode alone
+    with os.fdopen(fd, "w", encoding=encoding) as fh:
+        fh.write(text)
+    return path
+
+
 def check_runtime(data_root: Path, platform_root: Path | None):
     """Cron may run only from a trusted checkout, outside managed task shells."""
     here = Path(__file__).resolve()
@@ -365,7 +398,7 @@ def load_ever_dispatched(
 
 def append_jsonl_locked(path: Path, payload: dict[str, Any]) -> None:
     """Append one JSON object line to `path` under an exclusive advisory flock."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    secure_dir(path.parent)
     line = json.dumps(payload, ensure_ascii=False) + "\n"
     fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
@@ -458,7 +491,7 @@ class MonitorState:
         return streak_as_of
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        secure_dir(self.path.parent)
         fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=".monitor-")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:

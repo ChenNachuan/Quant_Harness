@@ -27,19 +27,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from gates._lib import (  # noqa: E402
     Case,
     GateResult,
+    TRACK_LEAD,
     run_cli,
+    track_of,
 )
 
 GATE_ID = "G23"
 GATE_NAME = "assignment_dispatched"
-GATE_OWNERS = ("dev-orchestrator", "plan")
+GATE_OWNERS = ("dev-orchestrator", "data-orchestrator", "research-lead", "plan")
 GATE_STOPS = "work that was allocated and never handed to anyone"
 BOUNCE_TARGET = "dev-orchestrator"
 
 #: Who an allocation may name. Same closed set as the dispatch gate — an
 #: allocation to a seat nobody runs is an allocation into the void.
 ROSTER_ROLES = ("plan", "dev", "dev-debug", "test", "review", "finalize",
-                "dev-orchestrator")
+                "dev-orchestrator", "data-orchestrator", "data-backfill",
+                "data-diagnostician", "research-lead", "quant-researcher",
+                "research-reviewer")
 
 
 def _assignments(events: list[dict]):
@@ -168,7 +172,8 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
                  "mention per entry. A task that is planned but not dispatched "
                  "looks exactly like a task in progress",
             detail={"problems": problems, "tasks": len(tasks),
-                    "dispatched": dispatched, "bounce_to": "dev-orchestrator"},
+                    "dispatched": dispatched,
+                    "bounce_to": TRACK_LEAD[track_of(events)]},
         )
     return GateResult(
         gate=GATE_ID, passed=True,

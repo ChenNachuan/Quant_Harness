@@ -39,7 +39,9 @@ from pathlib import Path
 
 script, root, source, bash = sys.argv[1:]
 ws = Path(root).absolute()
-ws.mkdir(parents=True, exist_ok=True)
+if not ws.exists():
+    ws.mkdir(parents=True, exist_ok=True)
+    os.chmod(ws, 0o700)
 if ws.is_symlink() or ws.stat().st_mode & 0o022 or ws.stat().st_uid != os.geteuid():
     sys.exit("unsafe workspace owner, permissions or symlink")
 if any(c in str(ws) for c in ("\n", "\r", "'")):

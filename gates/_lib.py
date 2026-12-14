@@ -81,6 +81,50 @@ def base_is_deliverable(base: str) -> bool:
     return b == INTEGRATION_BRANCH or b.startswith(RELEASE_PREFIX)
 
 
+# ── teams and their phase ladders ────────────────────────────────────────────
+# A team's role is what decides which rungs a trace must evidence. Closed on
+# purpose, and the one place that mapping lives: G8 grades the ladder, G20/G23
+# route a failure back to the lead who owns it.
+
+TRACK_OF_ROLE = {
+    "dev-orchestrator": "dev", "plan": "dev", "dev": "dev", "dev-debug": "dev",
+    "test": "dev", "review": "dev", "finalize": "dev",
+    "data-orchestrator": "data", "data-backfill": "data",
+    "data-diagnostician": "data",
+    "research-lead": "research", "quant-researcher": "research",
+    "research-reviewer": "research",
+}
+
+#: Who a failure on this track goes back to. `human` and `ocr` are not team
+#: members and are ignored when deriving.
+TRACK_LEAD = {
+    "dev": "dev-orchestrator",
+    "data": "data-orchestrator",
+    "research": "research-lead",
+}
+
+
+def track_of(events: list[dict], default: str = "dev") -> str:
+    """Which team's ladder this trace walks — derived, never declared.
+
+    The first `task_started` names the run's owner (same inference G1 uses for
+    task_type). With no task_started, all acting roles belonging to one team
+    is that team. A mixed or unrecognised trace falls back to `dev`, the
+    strictest ladder: an unknown run is asked for full evidence, never less.
+    """
+    for e in events:
+        if e.get("action") != "task_started":
+            continue
+        d = e.get("data") or {}
+        for name in (e.get("actor"), d.get("agent"), d.get("role")):
+            track = TRACK_OF_ROLE.get(str(name or ""))
+            if track:
+                return track
+    seen = {TRACK_OF_ROLE.get(str(e.get("actor") or "")) for e in events}
+    seen.discard(None)
+    return seen.pop() if len(seen) == 1 else default
+
+
 # ── bounce routing ────────────────────────────────────────────────────────────
 # A gate that fails and says nothing about where the work goes back to leaves
 # a run parked. GATE_STOPS is the "what"; this is the "who". Closed enum on
@@ -97,6 +141,9 @@ BOUNCE_TARGETS = (
     "data-orchestrator", # data team sequencing, routing, and non-PR close-out
     "data-backfill",     # data fetch, refetch, backfill, and recalc execution
     "data-diagnostician",# data validation, cross-source reconciliation, and triage
+    "research-lead",     # research sequencing, routing, and experiment quality
+    "quant-researcher",  # experiment, factor, and backtest execution
+    "research-reviewer", # methodology, bias, and lookahead audit
     "finalize",          # the close-out is what was refused
     "human",       # the harness itself has to change — agents cannot edit it
 )
