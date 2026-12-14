@@ -154,6 +154,8 @@ class Metadata(CliCase):
         install = self.base / "install"
         self.bin = install / "bin"
         self.bin.mkdir(parents=True)
+        install.chmod(0o700)
+        self.bin.chmod(0o700)
         for file in ("gate-bypass", "prod-approve", "multica_path.py"):
             shutil.copy(ROOT / "bin" / file, self.bin)
         for name in ("tools", "gates"):
@@ -173,6 +175,7 @@ class Metadata(CliCase):
         self.env["MULTICA_BIN"] = "invalid"
         for command, quote in zip(self.commands, ("'", '"')):
             self.config.write_text(f"  # MULTICA_BIN=bad\n  MULTICA_BIN = {quote}{self.mc}{quote}  \n")
+            self.config.chmod(0o600)
             self.cli(*command, *self.common)
         self.assertEqual(len((self.base / "metadata").read_text().splitlines()), 2)
 

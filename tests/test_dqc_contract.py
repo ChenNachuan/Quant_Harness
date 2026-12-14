@@ -21,6 +21,8 @@ from dqc.contract import (
     load_effective_issues,
     monitor_state_path,
     rebuild_monitor_state,
+    secure_dir,
+    write_private,
 )
 
 
@@ -77,14 +79,14 @@ class TestDQCContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             ip = issues_path(root)
-            ip.parent.mkdir(parents=True, exist_ok=True)
-            ip.write_text(
+            secure_dir(ip.parent)
+            write_private(
+                ip,
                 json.dumps(_sample_issue(issue_id="DQC-1"))
                 + "\n"
                 + "{bad json\n"
                 + json.dumps(_sample_issue(issue_id="DQC-2"))
                 + "\n",
-                encoding="utf-8",
             )
             append_issue_update(
                 root,
@@ -110,7 +112,7 @@ class TestDQCContract(unittest.TestCase):
     def test_monitor_state_is_rebuildable_from_issues(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            dqc_dir(root).mkdir(parents=True, exist_ok=True)
+            secure_dir(dqc_dir(root))
             issues = [
                 DQCIssue.from_dict(
                     _sample_issue(
@@ -125,7 +127,7 @@ class TestDQCContract(unittest.TestCase):
                 for idx, dt in enumerate(["2026-11-26", "2026-11-27", "2026-11-30"], 1)
             ]
             # Corrupt or delete monitor_state.json -> rebuilds deterministically
-            monitor_state_path(root).write_text("{corrupt", encoding="utf-8")
+            write_private(monitor_state_path(root), "{corrupt")
             ms = MonitorState.load_or_rebuild(root, issues)
             self.assertEqual(ms.state["bars_daily:cross_check"]["consecutive_days"], 3)
             rebuilt = rebuild_monitor_state(issues)
@@ -134,7 +136,7 @@ class TestDQCContract(unittest.TestCase):
     def test_monitor_state_rebuilds_on_invalid_entry_shape_and_non_weekend_gap(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            dqc_dir(root).mkdir(parents=True, exist_ok=True)
+            secure_dir(dqc_dir(root))
             # 2026-11-30 is Mon, 2026-12-03 is Thu (3-day gap is NOT a weekend)
             issues = [
                 DQCIssue.from_dict(
@@ -149,21 +151,21 @@ class TestDQCContract(unittest.TestCase):
                 )
                 for idx, dt in enumerate(["2026-11-30", "2026-12-03"], 1)
             ]
-            monitor_state_path(root).write_text(
+            write_private(
+                monitor_state_path(root),
                 json.dumps({"bars_daily:cross_check": "bad_shape"}),
-                encoding="utf-8",
             )
             ms = MonitorState.load_or_rebuild(root, issues)
             self.assertEqual(ms.state["bars_daily:cross_check"]["consecutive_days"], 1)
 
             # Empty dict or non-string dates list also triggers rebuild
-            monitor_state_path(root).write_text("{}", encoding="utf-8")
+            write_private(monitor_state_path(root), "{}")
             ms_empty = MonitorState.load_or_rebuild(root, issues)
             self.assertEqual(ms_empty.state["bars_daily:cross_check"]["consecutive_days"], 1)
 
-            monitor_state_path(root).write_text(
+            write_private(
+                monitor_state_path(root),
                 json.dumps({"bars_daily:cross_check": {"dates": [1, 2]}}),
-                encoding="utf-8",
             )
             ms_bad_dates = MonitorState.load_or_rebuild(root, issues)
             self.assertEqual(ms_bad_dates.state["bars_daily:cross_check"]["consecutive_days"], 1)
@@ -172,11 +174,12 @@ class TestDQCContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             ip = issues_path(root)
-            ip.parent.mkdir(parents=True, exist_ok=True)
+            secure_dir(ip.parent)
             ip.write_bytes(
                 b"\xff\xfe\xfd\n"
                 + (json.dumps(_sample_issue(issue_id="DQC-UTF8")) + "\n").encode("utf-8")
             )
+            ip.chmod(0o600)
             issues, warnings = load_effective_issues(root)
             self.assertEqual([i.issue_id for i in issues], ["DQC-UTF8"])
             self.assertEqual(len(warnings), 1)

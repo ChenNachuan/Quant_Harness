@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from dqc.contract import DQCIssue, dqc_dir
+from dqc.contract import DQCIssue, dqc_dir, secure_dir
 
 _UNSAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -100,7 +100,7 @@ def run_investigation(
     report_path = reports_dir / f"{safe_id}_{ts_slug}.md"
 
     if not dry_run:
-        reports_dir.mkdir(parents=True, exist_ok=True)
+        secure_dir(reports_dir)
         content = render_investigation_markdown(
             issue, now_dt.isoformat(timespec="seconds")
         )

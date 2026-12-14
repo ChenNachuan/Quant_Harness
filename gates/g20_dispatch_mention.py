@@ -28,12 +28,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from gates._lib import (  # noqa: E402
     Case,
     GateResult,
+    TRACK_LEAD,
     run_cli,
+    track_of,
 )
 
 GATE_ID = "G20"
 GATE_NAME = "dispatch_mention_valid"
-GATE_OWNERS = ("dev-orchestrator",)
+GATE_OWNERS = ("dev-orchestrator", "data-orchestrator", "research-lead")
 GATE_STOPS = "a dispatch that named nobody, named someone unreal, or never left"
 BOUNCE_TARGET = "dev-orchestrator"
 
@@ -42,6 +44,8 @@ BOUNCE_TARGET = "dev-orchestrator"
 #: PAS-1289's same-name-other-squad failure, one step earlier.
 DISPATCH_TARGETS = (
     "plan", "dev", "dev-debug", "test", "review", "finalize", "dev-orchestrator",
+    "data-orchestrator", "data-backfill", "data-diagnostician",
+    "research-lead", "quant-researcher", "research-reviewer",
 )
 
 #: Roles that produce a comment rather than a queue. A handoff to one of these
@@ -196,7 +200,7 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
                  "someone, and `bin/post-comment --delegate <Name>` records "
                  "one handoff — a bare @Name posts as text and wakes nobody",
             detail={"problems": problems, "handoffs": len(hands),
-                    "bounce_to": "dev-orchestrator"},
+                    "bounce_to": TRACK_LEAD[track_of(events)]},
         )
     return GateResult(
         gate=GATE_ID, passed=True,
@@ -281,6 +285,16 @@ def self_test() -> list[Case]:
                  next_agent="review", reason="y"),
               ev("writeback", "dev-orchestrator", 4, field="comment",
                  value="c-2", target="K", issue_id="K")], True),
+        make("data-team-dispatch",
+             [ev("handoff_enqueued", "data-orchestrator", 1,
+                 next_agent="data-backfill", comment="c1", reason="allocated"),
+              ev("writeback", "data-orchestrator", 2, field="comment",
+                 value="c1", target="D1", issue_id="D1")], True),
+        make("research-team-dispatch",
+             [ev("handoff_enqueued", "research-lead", 1,
+                 next_agent="quant-researcher", comment="c1", reason="allocated"),
+              ev("writeback", "research-lead", 2, field="comment",
+                 value="c1", target="R1", issue_id="R1")], True),
     ]
 
 

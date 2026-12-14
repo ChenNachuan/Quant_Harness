@@ -14,7 +14,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from dqc.contract import DQCIssue, issues_path, load_effective_issues, updates_path  # noqa: E402
+from dqc.contract import DQCIssue, issues_path, load_effective_issues, secure_dir, updates_path, write_private  # noqa: E402
 from dqc.dispatcher import dispatch_issues, send_webhook  # noqa: E402
 from dqc.investigate import run_investigation  # noqa: E402
 
@@ -53,10 +53,10 @@ def _make_issue(issue_id: str, action: str, **overrides) -> dict:
 
 def _write_issues(root: Path, rows: list[dict]) -> None:
     p = issues_path(root)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(
+    secure_dir(p.parent)
+    write_private(
+        p,
         "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
-        encoding="utf-8",
     )
 
 
@@ -85,7 +85,7 @@ class TestDQCDispatcher(unittest.TestCase):
             root = Path(td)
             self.assertEqual(main(["--data-root", td, "--dry-run"]), 2)
             _write_issues(root, [_make_issue("DQC-1", "refetch")])
-            updates_path(root).write_text("{")
+            write_private(updates_path(root), "{")
             result = dispatch_issues(root, root, runner=lambda *a, **kw: self.fail("replayed"))
             self.assertTrue(result.warnings)
             self.assertFalse(result.dispatch_errors)
@@ -188,7 +188,7 @@ class TestDQCDispatcher(unittest.TestCase):
             root = Path(td)
             _write_issues(root, [_make_issue("DQC-1", "exempt")])
             pending = exemptions_pending_path(root)
-            pending.write_text('{"issue_id":"DQC-1"}\n')
+            write_private(pending, '{"issue_id":"DQC-1"}\n')
             result = dispatch_issues(root, root)
             self.assertEqual(result.exempted, 1)
             self.assertEqual(len(pending.read_text().splitlines()), 1)
@@ -197,7 +197,7 @@ class TestDQCDispatcher(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             plat = root / "platform"
-            plat.mkdir()
+            secure_dir(plat)
             _write_issues(root, [_make_issue("DQC-R1", "refetch")])
 
             calls: list[list[str]] = []
@@ -222,7 +222,7 @@ class TestDQCDispatcher(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             plat = root / "platform"
-            plat.mkdir()
+            secure_dir(plat)
             _write_issues(root, [_make_issue("DQC-R2", "refetch")])
 
             sources_called: list[str] = []
@@ -244,7 +244,7 @@ class TestDQCDispatcher(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             plat = root / "platform"
-            plat.mkdir()
+            secure_dir(plat)
             _write_issues(root, [_make_issue("DQC-R3", "refetch")])
 
             calls = 0
@@ -289,7 +289,7 @@ class TestDQCDispatcher(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             plat = root / "platform"
-            plat.mkdir()
+            secure_dir(plat)
             _write_issues(
                 root,
                 [
@@ -332,7 +332,7 @@ class TestDQCDispatcher(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             plat = root / "platform"
-            plat.mkdir()
+            secure_dir(plat)
             _write_issues(
                 root,
                 [
@@ -431,7 +431,7 @@ class TestDQCDispatcher(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             plat = root / "platform"
-            plat.mkdir()
+            secure_dir(plat)
             _write_issues(
                 root,
                 [
@@ -457,7 +457,7 @@ class TestDQCDispatcher(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             plat = root / "platform"
-            plat.mkdir()
+            secure_dir(plat)
             _write_issues(
                 root,
                 [
@@ -486,7 +486,7 @@ class TestDQCDispatcher(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             plat = root / "platform"
-            plat.mkdir()
+            secure_dir(plat)
             _write_issues(
                 root,
                 [

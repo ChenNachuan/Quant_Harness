@@ -24,11 +24,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from gates._lib import Case, GateResult, run_cli  # noqa: E402
+from gates._lib import Case, GateResult, TRACK_LEAD, run_cli, track_of  # noqa: E402
 
 GATE_ID = "G8"
 GATE_NAME = "phase_evidence_sequence"
-GATE_OWNERS = ("dev-orchestrator", "dev", "dev-debug", "test")
+GATE_OWNERS = ("dev-orchestrator", "data-orchestrator", "research-lead",
+               "dev", "dev-debug", "test")
 GATE_STOPS = "entering a phase the previous one never earned"
 BOUNCE_TARGET = "dev-orchestrator"
 
@@ -36,6 +37,16 @@ BOUNCE_TARGET = "dev-orchestrator"
 # a later phase appears. M-1 is exempt: it is where failures land, and it can
 # happen at any time.
 PHASE_ORDER = ("P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7")
+
+#: The rungs each team must walk. `dev` is the full ladder and unchanged; a
+#: data run is P0 (task started, context read) then P7 (writeback) — P1..P6
+#: are dev-only work it never owns. Research passes through P4, where the
+#: independent reviewer's verdict is the evidence that matters.
+TRACK_LADDERS = {
+    "dev": PHASE_ORDER,
+    "data": ("P0", "P7"),
+    "research": ("P0", "P4", "P7"),
+}
 
 PHASE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "P0": ("task_started", "context_read"),
@@ -64,6 +75,9 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
     low = min(PHASE_ORDER.index(p) for p in present)
     frontier = max(PHASE_ORDER.index(p) for p in present)
 
+    track = track_of(events)
+    ladder = TRACK_LADDERS[track]
+
     # Each rung is judged on its own events. Borrowing P3's test_run to cover
     # P4 is how a skipped phase looked evidenced.
     actions_in: dict[str, set[str]] = {}
@@ -76,6 +90,12 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
 
     for idx in range(low, frontier + 1):
         phase = PHASE_ORDER[idx]
+        # A rung this team's ladder does not contain and the trace never
+        # entered is a legal skip for it (data: P0 -> P7). A rung the trace
+        # *did* enter is always judged — an off-ladder phase with no evidence
+        # is still a skipped phase.
+        if phase not in ladder and phase not in present:
+            continue
         required = PHASE_REQUIREMENTS[phase]
         if not any(a in actions_in.get(phase, set()) for a in required):
             problems.append(
@@ -91,16 +111,37 @@ def check(events: list[dict], workspace=None, issue_key=None) -> GateResult:
             hint="emit the phase's strong evidence before moving on; "
                  "PHASE_REQUIREMENTS is the table, not the prompt",
             detail={"low": PHASE_ORDER[low], "frontier": PHASE_ORDER[frontier],
+                    "track": track, "bounce_to": TRACK_LEAD[track],
                     "problems": problems},
         )
     return GateResult(gate=GATE_ID, passed=True,
-                      evidence=f"ladder {PHASE_ORDER[low]}..{PHASE_ORDER[frontier]} "
-                               f"carries its evidence")
+                      evidence=f"{track} track: ladder {PHASE_ORDER[low]}.."
+                               f"{PHASE_ORDER[frontier]} carries its evidence",
+                      detail={"track": track})
 
 
 def self_test() -> list[Case]:
     def e(action: str, phase: str, **data) -> dict:
         return {"action": action, "actor": "dev", "phase": phase, "data": data}
+
+    def d(action: str, phase: str, actor: str, **data) -> dict:
+        return {"action": action, "actor": actor, "phase": phase, "data": data}
+
+    data_run = [
+        d("task_started", "P0", "data-backfill", issue_key="D1",
+          agent="data-backfill", role="ops"),
+        d("context_read", "P0", "data-backfill", issue_key="D1"),
+        d("writeback", "P7", "data-backfill", field="note", value="x",
+          target="D1", issue_id="D1"),
+    ]
+    research_run = [
+        d("task_started", "P0", "research-lead", issue_key="R1",
+          agent="research-lead", role="leader"),
+        d("review_verdict", "P4", "research-reviewer", verdict="pass",
+          notes="n", issue_id="R1"),
+        d("writeback", "P7", "research-lead", field="note", value="x",
+          target="R1", issue_id="R1"),
+    ]
 
     full = [
         e("task_started", "P0", issue_key="Q1", agent="dev", role="dev"),
@@ -132,6 +173,16 @@ def self_test() -> list[Case]:
              "data": {"phase": "P1", "duration_sec": 3}},
             e("code_changed", "P2", files=["a.py"], diff_stat={"additions": 1, "deletions": 0}),
         ], False),
+        Case("data-track-skips-dev-rungs", data_run, True),
+        Case("data-track-enters-empty-P3", data_run + [
+            {"action": "phase_completed", "actor": "data-backfill",
+             "phase": "P3", "data": {"phase": "P3"}},
+        ], False),
+        Case("research-track-with-verdict", research_run, True),
+        Case("research-track-P4-empty", research_run[:1] + [
+            {"action": "phase_completed", "actor": "research-lead",
+             "phase": "P4", "data": {"phase": "P4"}},
+        ] + research_run[2:], False),
     ]
 
 

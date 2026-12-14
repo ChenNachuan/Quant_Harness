@@ -60,7 +60,8 @@ ALLOWED_PHASES = ("P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "M-1", "K1")
 
 ALLOWED_ACTORS = ("dev-orchestrator", "plan", "dev", "dev-debug", "test", "review",
                   "finalize", "data-orchestrator", "data-backfill",
-                  "data-diagnostician", "ocr", "human")
+                  "data-diagnostician", "research-lead", "quant-researcher",
+                  "research-reviewer", "ocr", "human")
 
 #: The one actor that is a person. Three actions are a human decision and
 #: nothing else: an agent that can mint a waiver or a production go-ahead can

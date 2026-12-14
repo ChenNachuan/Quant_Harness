@@ -43,6 +43,8 @@ from dqc.contract import (  # noqa: E402
     exemptions_pending_path,
     load_dispatched_today,
     load_effective_issues,
+    secure_dir,
+    write_private,
     load_ever_dispatched,
 )
 from dqc.investigate import run_investigation  # noqa: E402
@@ -157,7 +159,7 @@ def dispatch_issues(
 
     lock_fh = None
     if not dry_run:
-        dqc_dir(data_root).mkdir(parents=True, exist_ok=True)
+        secure_dir(dqc_dir(data_root))
         lock_fh = open_dispatch_lock(data_root)
         try:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -373,10 +375,11 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         p_root = root / "platform"
-        p_root.mkdir()
+        secure_dir(p_root)
         dqc_p = dqc_dir(root)
-        dqc_p.mkdir(parents=True)
-        (dqc_p / "issues.jsonl").write_text(
+        secure_dir(dqc_p)
+        write_private(
+            dqc_p / "issues.jsonl",
             json.dumps(
                 {
                     "issue_id": "DQC-20261130-bars_daily-L01-0001",
@@ -401,7 +404,6 @@ def self_test() -> int:
                 }
             )
             + "\n",
-            encoding="utf-8",
         )
         res = dispatch_issues(
             root,
